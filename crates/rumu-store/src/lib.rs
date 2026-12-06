@@ -77,8 +77,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rumu_core::{
     Artifact, Branch, BranchId, BranchKind, BranchStatus, IoError, McpApp, Node, NodeBody, NodeId,
-    SessionDirectives, SessionId, SessionInfo, SessionStatus, TaskId, TaskInfo, Timestamp,
-    TitleBy, TurnError,
+    SessionDirectives, SessionId, SessionInfo, SessionStatus, TaskId, TaskInfo, Timestamp, TitleBy,
+    TurnError,
 };
 use rumu_search::{Found, SessionIndex};
 use serde::{Deserialize, Serialize};
@@ -669,13 +669,9 @@ impl Store {
     /// Record the session's directives (the goal and the mode, and the task
     /// list of every branch that has one). The journal keeps the latest
     /// record per session.
-    pub fn append_directives(
-        &self,
-        session: &SessionId,
-        dirs: &SessionDirectives,
-    ) -> Result<()> {
+    pub fn append_directives(&self, session: &SessionId, dirs: &SessionDirectives) -> Result<()> {
         let mut st = self.lock();
-        if st.loaded(&session)?.is_none() {
+        if st.loaded(session)?.is_none() {
             return Ok(()); // a no-op on unknown sessions
         }
         let rec = Record::Directives(Box::new(dirs.clone()));
