@@ -103,9 +103,9 @@ jobs:
           conflicts=('rumu')
           source=('rumu.service')
           sha256sums=('${sha_service}')
-          source_x86_64=("\${pkgname}-\${pkgver}-x86_64.tar.gz::${base_url}/rumu-x86_64-unknown-linux-gnu.tar.gz")
+          source_x86_64=("\${pkgname}-\${pkgver}-x86_64.tar.gz::${base_url}/rumu-${VERSION}-x86_64-unknown-linux-gnu.tar.gz")
           sha256sums_x86_64=('${SHA_LINUX_X64}')
-          source_aarch64=("\${pkgname}-\${pkgver}-aarch64.tar.gz::${base_url}/rumu-aarch64-unknown-linux-gnu.tar.gz")
+          source_aarch64=("\${pkgname}-\${pkgver}-aarch64.tar.gz::${base_url}/rumu-${VERSION}-aarch64-unknown-linux-gnu.tar.gz")
           sha256sums_aarch64=('${SHA_LINUX_ARM}')
 
           package() {
@@ -130,9 +130,9 @@ jobs:
           	conflicts = rumu
           	source = rumu.service
           	sha256sums = ${sha_service}
-          	source_x86_64 = ${PKGNAME}-${pkgver}-x86_64.tar.gz::${base_url}/rumu-x86_64-unknown-linux-gnu.tar.gz
+          	source_x86_64 = ${PKGNAME}-${pkgver}-x86_64.tar.gz::${base_url}/rumu-${VERSION}-x86_64-unknown-linux-gnu.tar.gz
           	sha256sums_x86_64 = ${SHA_LINUX_X64}
-          	source_aarch64 = ${PKGNAME}-${pkgver}-aarch64.tar.gz::${base_url}/rumu-aarch64-unknown-linux-gnu.tar.gz
+          	source_aarch64 = ${PKGNAME}-${pkgver}-aarch64.tar.gz::${base_url}/rumu-${VERSION}-aarch64-unknown-linux-gnu.tar.gz
           	sha256sums_aarch64 = ${SHA_LINUX_ARM}
 
           pkgname = ${PKGNAME}

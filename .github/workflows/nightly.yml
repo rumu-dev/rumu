@@ -186,9 +186,13 @@ jobs:
 
       - name: Package tarball and checksum
         shell: bash
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
         run: |
           set -euo pipefail
-          archive="rumu-${{ matrix.target }}.tar.gz"
+          # Versioned names: the previous build's assets stay downloadable until
+          # Homebrew and AUR point at this one (see `prune`).
+          archive="rumu-${VERSION}-${{ matrix.target }}.tar.gz"
           stage="${RUNNER_TEMP}/stage"
           mkdir -p "${stage}"
           cp target/release/rumu LICENSE-APACHE LICENSE-MIT README.md "${stage}/"
@@ -206,8 +210,8 @@ jobs:
         with:
           name: dist-${{ matrix.target }}
           path: |
-            rumu-${{ matrix.target }}.tar.gz
-            rumu-${{ matrix.target }}.tar.gz.sha256
+            rumu-*-${{ matrix.target }}.tar.gz
+            rumu-*-${{ matrix.target }}.tar.gz.sha256
           if-no-files-found: error
           retention-days: 1
 
@@ -242,9 +246,9 @@ jobs:
           (cd dist && cat ./*.sha256 | sort > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
 
-          sha_macos_arm="$(awk '{print $1}' dist/rumu-aarch64-apple-darwin.tar.gz.sha256)"
-          sha_linux_x64="$(awk '{print $1}' dist/rumu-x86_64-unknown-linux-gnu.tar.gz.sha256)"
-          sha_linux_arm="$(awk '{print $1}' dist/rumu-aarch64-unknown-linux-gnu.tar.gz.sha256)"
+          sha_macos_arm="$(awk '{print $1}' "dist/rumu-${VERSION}-aarch64-apple-darwin.tar.gz.sha256")"
+          sha_linux_x64="$(awk '{print $1}' "dist/rumu-${VERSION}-x86_64-unknown-linux-gnu.tar.gz.sha256")"
+          sha_linux_arm="$(awk '{print $1}' "dist/rumu-${VERSION}-aarch64-unknown-linux-gnu.tar.gz.sha256")"
 
           {
             echo "sha_macos_arm=${sha_macos_arm}"
@@ -316,3 +320,28 @@ jobs:
       sha_linux_arm: ${{ needs.release.outputs.sha_linux_arm }}
     secrets:
       AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+
+  # Drop the previous build's assets only once both package managers point at
+  # this one; if either publish fails, the old URLs keep working.
+  prune:
+    needs: [check, publish-homebrew, publish-aur]
+    if: needs.check.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Delete previous nightly assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh release view nightly --json assets --jq '.assets[].name' |
+            while IFS= read -r name; do
+              case "${name}" in
+                "rumu-${VERSION}-"* | SHA256SUMS.txt) ;;
+                *) gh release delete-asset nightly "${name}" --yes ;;
+              esac
+            done
