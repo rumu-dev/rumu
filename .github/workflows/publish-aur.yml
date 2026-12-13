@@ -81,7 +81,9 @@ jobs:
           Wants=network-online.target
 
           [Service]
-          ExecStart=/usr/bin/rumu
+          # Through the user's login shell, so the agent's bash tool sees the
+          # same PATH as a terminal rather than systemd's minimal one.
+          ExecStart=/bin/sh -c 'exec "$${SHELL:-/bin/sh}" -lc "exec /usr/bin/rumu"'
           Restart=on-failure
           RestartSec=5
 
@@ -89,6 +91,13 @@ jobs:
           WantedBy=default.target
           EOF
           sha_service="$(sha256sum rumu.service | awk '{print $1}')"
+
+          cat > rumu.install <<'EOF'
+          post_install() {
+            echo "Start rumu with: systemctl --user enable --now rumu"
+            echo "Then open http://localhost:7878/#token=<contents of ~/.rumu/token>"
+          }
+          EOF
 
           cat > PKGBUILD <<EOF
           # Maintainer: ${AUR_MAINTAINER} <${AUR_EMAIL}>
@@ -101,6 +110,7 @@ jobs:
           license=('MIT' 'Apache-2.0')
           provides=('rumu')
           conflicts=('rumu')
+          install=rumu.install
           source=('rumu.service')
           sha256sums=('${sha_service}')
           source_x86_64=("\${pkgname}-\${pkgver}-x86_64.tar.gz::${base_url}/rumu-${VERSION}-x86_64-unknown-linux-gnu.tar.gz")
@@ -122,6 +132,7 @@ jobs:
           	pkgver = ${pkgver}
           	pkgrel = 1
           	url = https://github.com/${GITHUB_REPOSITORY}
+          	install = rumu.install
           	arch = x86_64
           	arch = aarch64
           	license = MIT
@@ -140,7 +151,7 @@ jobs:
 
           git config user.name "${AUR_MAINTAINER}"
           git config user.email "${AUR_EMAIL}"
-          git add PKGBUILD .SRCINFO rumu.service
+          git add PKGBUILD .SRCINFO rumu.service rumu.install
           if git diff --cached --quiet; then
             echo "AUR package unchanged; nothing to push."
             exit 0

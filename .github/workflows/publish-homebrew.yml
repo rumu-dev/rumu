@@ -92,8 +92,17 @@ jobs:
               bin.install "rumu"
             end
 
+            def caveats
+              <<~EOS
+                rumu listens on http://localhost:7878. Open it with the token in ~/.rumu/token:
+                  http://localhost:7878/#token=<contents of ~/.rumu/token>
+              EOS
+            end
+
             service do
-              run [opt_bin/"rumu"]
+              # Through the user's login shell, so the agent's bash tool sees the
+              # same PATH as a terminal rather than launchd's minimal one.
+              run ["/bin/sh", "-c", "exec \"\${SHELL:-/bin/sh}\" -lc 'exec #{opt_bin}/rumu'"]
               keep_alive true
               working_dir Dir.home
               process_type :interactive
