@@ -234,11 +234,12 @@ pub(crate) fn usable_ctl_dir(dir: &Path) -> Option<PathBuf> {
     #[cfg(unix)]
     let usable = {
         use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-        // A Unix socket address holds 104 bytes on macOS and the BSDs (108 on
-        // Linux), and ssh first binds the master to `<ControlPath>.<16 random
-        // chars>`: `<dir>/<16 hex>` (see `ctl_path`), that suffix and a NUL
-        // must fit, or every ssh call fails instead of going unmultiplexed.
-        if dir.as_os_str().len() + 1 + 16 + 17 + 1 > 104 {
+        // ssh first binds the master to `<ControlPath>.<16 random chars>`: if
+        // that does not fit a socket address (104 bytes on macOS, 108 on
+        // Linux), every ssh call fails instead of going unmultiplexed.
+        let mut bound = backend::ctl_path(dir, "").into_os_string();
+        bound.push(".0123456789abcdef");
+        if std::os::unix::net::SocketAddr::from_pathname(&bound).is_err() {
             return warn_skip("ssh control dir path is too long".into());
         }
         // symlink_metadata: a symlink planted here is not a directory we own.
@@ -304,6 +305,7 @@ impl Plugin for WorkspacePlugin {
 #[cfg(all(test, unix))]
 mod ctl_tests {
     use super::usable_ctl_dir;
+    use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
 
     #[test]
@@ -316,14 +318,19 @@ mod ctl_tests {
         assert_eq!(usable_ctl_dir(&dir), None, "group/other accessible");
         let _ = std::fs::remove_dir_all(&dir);
 
-        // 69 bytes is the longest directory whose sockets ssh can still bind.
+        // The longest directory accepted really holds the socket ssh binds
+        // (`<16 hex>.<16 random chars>`); a byte longer and it would not.
         let base = std::env::temp_dir().join(format!("c{}", std::process::id()));
         let sized = |len: usize| PathBuf::from(format!("{:x<len$}", base.display()));
-        let fits = sized(69);
-        assert_eq!(usable_ctl_dir(&fits), Some(fits.clone()));
-        let _ = std::fs::remove_dir(&fits);
-        let long = sized(70);
-        assert_eq!(usable_ctl_dir(&long), None, "no room for the socket");
-        assert!(!long.exists(), "not created either");
+        let socket = format!("{:016x}.{:016x}", 0, 0);
+        let fits = (0..200).rev().find_map(|len| usable_ctl_dir(&sized(len)));
+        let fits = fits.expect("a short directory is usable");
+        UnixListener::bind(fits.join(&socket)).expect("the socket fits");
+        let _ = std::fs::remove_dir_all(&fits);
+        let long = sized(fits.as_os_str().len() + 1);
+        assert!(!long.exists(), "a refused directory is not created");
+        std::fs::create_dir(&long).unwrap();
+        assert!(UnixListener::bind(long.join(&socket)).is_err());
+        let _ = std::fs::remove_dir(&long);
     }
 }
