@@ -2,8 +2,8 @@ name: Nightly Release
 
 on:
   schedule:
-    # Weekly on Sunday at 18:00 UTC (Monday 02:00 UTC+8).
-    - cron: "0 18 * * 0"
+    # Daily at 18:00 UTC (02:00 UTC+8); skipped when main hasn't moved.
+    - cron: "0 18 * * *"
   workflow_dispatch:
 
 permissions:
