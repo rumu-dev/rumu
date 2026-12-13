@@ -109,19 +109,40 @@ jobs:
           path: web/dist
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
 
+      # Linux binaries link through zig against glibc 2.28, so they run on any
+      # distro from then on instead of requiring the runner's glibc.
+      - if: runner.os == 'Linux'
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - if: runner.os == 'Linux'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+
       - name: Build release binary
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
           # rust-embed embeds web/dist at compile time without cargo tracking it;
           # force-rebuild rumu-server so cached builds never ship stale assets.
-          cargo clean --release -p rumu-server
-          cargo build --release -p rumu-server --locked
+          cargo clean --release --target "${TARGET}" -p rumu-server
+          if [[ "${RUNNER_OS}" == "Linux" ]]; then
+            cargo zigbuild --release -p rumu-server --locked --target "${TARGET}.2.28"
+          else
+            cargo build --release -p rumu-server --locked --target "${TARGET}"
+          fi
+          cp "target/${TARGET}/release/rumu" "${RUNNER_TEMP}/rumu"
 
       - name: Sign macOS binary
         if: runner.os == 'macOS'
@@ -172,8 +193,8 @@ jobs:
             --options runtime \
             --timestamp \
             --force \
-            target/release/rumu
-          codesign --verify --strict --verbose=2 target/release/rumu
+            "${RUNNER_TEMP}/rumu"
+          codesign --verify --strict --verbose=2 "${RUNNER_TEMP}/rumu"
 
       - name: Clean up temporary keychain
         if: always() && runner.os == 'macOS'
@@ -195,7 +216,7 @@ jobs:
           archive="rumu-${VERSION}-${{ matrix.target }}.tar.gz"
           stage="${RUNNER_TEMP}/stage"
           mkdir -p "${stage}"
-          cp target/release/rumu LICENSE-APACHE LICENSE-MIT README.md "${stage}/"
+          cp "${RUNNER_TEMP}/rumu" LICENSE-APACHE LICENSE-MIT README.md "${stage}/"
           chmod 755 "${stage}/rumu"
           tar -C "${stage}" -czf "${archive}" rumu LICENSE-APACHE LICENSE-MIT README.md
 
