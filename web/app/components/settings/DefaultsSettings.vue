@@ -63,7 +63,7 @@ async function apply(): Promise<void> {
 
 <template>
   <div class="flex min-h-0 flex-1 flex-col">
-    <div class="@container flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 pt-4 pb-6 sm:px-6">
+    <div class="@container flex min-h-0 flex-1 flex-col gap-7 overflow-y-auto px-4 pt-5 pb-6 sm:px-6">
       <NoProviders v-if="settings && !settings.providers.length" />
       <template v-else>
         <SettingGroup :title="t('settings.roleTitle')">
