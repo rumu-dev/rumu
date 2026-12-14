@@ -235,8 +235,9 @@ pub trait Llm: Send + Sync {
         }
     }
 
-    /// The aliases' refs (`rumu/<name>`): the models a sub-agent may pick.
-    fn aliases(&self) -> Vec<String> {
+    /// The models a sub-agent may pick: the aliases (`rumu/<name>`), then
+    /// each provider's enabled models.
+    fn models(&self) -> Vec<rumu_core::ModelInfo> {
         Vec::new()
     }
 }

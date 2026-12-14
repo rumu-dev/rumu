@@ -109,7 +109,7 @@ impl Protocol {
 
 /// One provider in `settings.yaml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(from = "ProviderFile")]
 pub struct ProviderSettings {
     /// The name the web shows, when not the preset's (or the id).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -133,9 +133,9 @@ pub struct ProviderSettings {
     /// Model ids shown first in the picker.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pinned: Vec<String>,
-    /// Models held to one protocol instead of their native one.
+    /// What is set by hand on a model, over what the catalog knows of it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub protocols: BTreeMap<String, Protocol>,
+    pub overrides: BTreeMap<String, ModelOverride>,
     /// Leave out the session identity every request otherwise carries — a
     /// per-run random device id and the session id, which keep one
     /// conversation on one upstream account of a gateway pooling accounts,
@@ -144,6 +144,78 @@ pub struct ProviderSettings {
     /// field; not in the web.
     #[serde(default, skip_serializing_if = "is_default")]
     pub no_session_id: bool,
+}
+
+/// [`ProviderSettings`] as read: also the `protocols` map that
+/// [`ProviderSettings::overrides`] replaced.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ProviderFile {
+    name: Option<String>,
+    preset: Option<String>,
+    endpoints: BTreeMap<Protocol, String>,
+    api_key: String,
+    models: Vec<String>,
+    pinned: Vec<String>,
+    overrides: BTreeMap<String, ModelOverride>,
+    protocols: BTreeMap<String, Protocol>,
+    no_session_id: bool,
+}
+
+impl From<ProviderFile> for ProviderSettings {
+    fn from(f: ProviderFile) -> Self {
+        let mut overrides = f.overrides;
+        for (id, protocol) in f.protocols {
+            overrides
+                .entry(id)
+                .or_default()
+                .protocol
+                .get_or_insert(protocol);
+        }
+        Self {
+            name: f.name,
+            preset: f.preset,
+            endpoints: f.endpoints,
+            api_key: f.api_key,
+            models: f.models,
+            pinned: f.pinned,
+            overrides,
+            no_session_id: f.no_session_id,
+        }
+    }
+}
+
+/// What is set by hand on one model; each field unset is the catalog's (or
+/// the fallback's).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(default, deny_unknown_fields)]
+#[ts(export)]
+pub struct ModelOverride {
+    /// The protocol it is held to instead of its native one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub protocol: Option<Protocol>,
+    /// Input window, tokens.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub context: Option<u64>,
+    /// The most tokens one reply may take.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub output: Option<u64>,
+    /// The efforts it takes; empty when it does not reason.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub efforts: Option<Vec<Effort>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub image_input: Option<bool>,
+}
+
+impl ModelOverride {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Whether `id` matches `rule`, where `*` matches any run of characters.
@@ -449,7 +521,8 @@ pub struct ProviderInfo {
     pub has_api_key: bool,
     /// The enabling rules ([`ProviderSettings::models`]).
     pub rules: Vec<String>,
-    pub protocols: BTreeMap<String, Protocol>,
+    /// What is set by hand, by model id.
+    pub overrides: BTreeMap<String, ModelOverride>,
     /// The enabled models, pinned first.
     pub models: Vec<ModelInfo>,
     /// Every id the endpoints list, as last fetched.
@@ -489,7 +562,7 @@ pub struct ModelInfo {
     /// USD per million input / output tokens.
     pub cost: Option<ModelCost>,
     /// Whether the catalog lists it, or a model it extends (otherwise the
-    /// protocol's defaults).
+    /// protocol's defaults, under any override).
     pub known: bool,
     /// The model it extends, whose facts (not price) it is given when the
     /// catalog does not list it: `glm-5.3` for `glm-5.3-highspeed`.
@@ -498,6 +571,10 @@ pub struct ModelInfo {
     /// What an alias stands for; what is known is of that model.
     #[ts(optional)]
     pub target: Option<ModelAlias>,
+    /// What it would be without the provider's [`ModelOverride`]: the
+    /// catalog's, else the fallback (every field set but `context` and
+    /// `output`, which stay unset when unknown).
+    pub base: ModelOverride,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, ts_rs::TS)]

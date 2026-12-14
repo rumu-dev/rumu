@@ -1458,6 +1458,7 @@ async fn rumu_workspace_edges() {
             "skills/",
             "tasks/",
             "mcp/",
+            "models",
             "workspaces/"
         ]
     );

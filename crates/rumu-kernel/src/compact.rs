@@ -14,8 +14,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{Budget, Kernel, LlmError, LlmResponse, Result};
 
-/// Window assumed when the catalog does not know the model's.
-const UNKNOWN_WINDOW: u64 = 128_000;
+/// Window assumed when neither the provider's override nor the catalog
+/// knows the model's.
+const UNKNOWN_WINDOW: u64 = 256_000;
 /// Compact before the view reaches this share of the window…
 const RATIO: f64 = 0.85;
 /// …or the window minus room for a reply (at most this much) and a buffer.
@@ -630,7 +631,7 @@ mod tests {
         };
         assert_eq!(threshold(&b(Some(200_000), Some(64_000))), 167_000);
         assert_eq!(threshold(&b(Some(1_000_000), Some(128_000))), 850_000);
-        assert_eq!(threshold(&b(None, None)), 95_000);
+        assert_eq!(threshold(&b(None, None)), 217_600);
         let mut low = b(Some(200_000), None);
         low.settings.at = Some(0.5);
         assert_eq!(threshold(&low), 100_000);

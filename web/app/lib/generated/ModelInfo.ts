@@ -2,6 +2,7 @@
 import type { Effort } from "./Effort";
 import type { ModelAlias } from "./ModelAlias";
 import type { ModelCost } from "./ModelCost";
+import type { ModelOverride } from "./ModelOverride";
 import type { Protocol } from "./Protocol";
 
 /**
@@ -36,7 +37,7 @@ output: number | null, image_input: boolean,
 cost: ModelCost | null, 
 /**
  * Whether the catalog lists it, or a model it extends (otherwise the
- * protocol's defaults).
+ * protocol's defaults, under any override).
  */
 known: boolean, 
 /**
@@ -47,4 +48,10 @@ known_as?: string,
 /**
  * What an alias stands for; what is known is of that model.
  */
-target?: ModelAlias, };
+target?: ModelAlias, 
+/**
+ * What it would be without the provider's [`ModelOverride`]: the
+ * catalog's, else the fallback (every field set but `context` and
+ * `output`, which stay unset when unknown).
+ */
+base: ModelOverride, };

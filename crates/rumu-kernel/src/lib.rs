@@ -88,8 +88,8 @@ sets where it runs:\n\
 model, only `effort` may change.\n\
 To hand work to a session of its own (yours or another assistant's), `invoke` `session.create` on \
 `@rumu:/sessions` instead.\n\
-`workspaces` restricts which workspaces it may use (omit for all). `model` is a \
-model alias (`rumu/<name>`). Use for open-ended work whose details don't need to stay here."
+`workspaces` restricts which workspaces it may use (omit for all). `model` is one of \
+`@rumu:/models`: an alias (`rumu/<name>`) or a provider's model. Use for open-ended work whose details don't need to stay here."
             .into(),
         schema: tool_schema::<turn::AgentArgs>(),
         background: false,

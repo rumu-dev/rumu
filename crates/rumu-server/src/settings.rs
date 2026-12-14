@@ -13,7 +13,8 @@
 //!     api_key: …
 //!     models: [claude-*, gpt-5]
 //!     pinned: [gpt-5]
-//!     protocols: { gpt-5: openai }
+//!     overrides:                # by hand, over the catalog
+//!       gpt-5: { protocol: openai, context: 400000, output: 128000 }
 //! aliases:                      # the built-in provider's models: rumu/<name>
 //!   main: { model: gateway/claude-opus-5-5, effort: high }
 //!   cheap: { model: deepseek/deepseek-chat, effort: low }
@@ -57,8 +58,9 @@ use std::time::{Duration, SystemTime};
 
 use rumu_core::{
     ALIAS_PROVIDER, Appearance, Effort, IoError, MachineInfo, MachineSettings, McpServerSettings,
-    ModelAlias, ModelConfig, ModelInfo, PluginSettings, PresetInfo, Protocol, ProviderInfo,
-    ProviderSettings, Roles, SettingsInfo, Titles, enabled_models, split_model_ref, valid_mcp_name,
+    ModelAlias, ModelConfig, ModelInfo, ModelOverride, PluginSettings, PresetInfo, Protocol,
+    ProviderInfo, ProviderSettings, Roles, SettingsInfo, Titles, enabled_models, split_model_ref,
+    valid_mcp_name,
 };
 use rumu_kernel::LlmError;
 use rumu_llm::{Catalog, GenaiLlm, endpoints, model_info, presets};
@@ -125,7 +127,7 @@ pub struct ProviderEdit {
     #[serde(default)]
     models: Vec<String>,
     #[serde(default)]
-    protocols: BTreeMap<String, Protocol>,
+    overrides: BTreeMap<String, ModelOverride>,
 }
 
 impl ProviderEdit {
@@ -280,10 +282,11 @@ impl Settings {
             .providers
             .keys()
             .map(|id| {
-                let ids = std::fs::read(list_cache(home, id))
+                let ids: Vec<String> = std::fs::read(list_cache(home, id))
                     .ok()
                     .and_then(|b| serde_json::from_slice(&b).ok())
                     .unwrap_or_default();
+                llm.set_listed(id, ids.clone());
                 (id.clone(), Listing { ids, error: None })
             })
             .collect();
@@ -552,7 +555,11 @@ impl Settings {
                     api_key,
                     models,
                     pinned: old.pinned,
-                    protocols: edit.protocols,
+                    overrides: edit
+                        .overrides
+                        .into_iter()
+                        .filter(|(_, o)| !o.is_empty())
+                        .collect(),
                     no_session_id: old.no_session_id,
                 },
             );
@@ -791,6 +798,7 @@ impl Settings {
                 }
                 let json = serde_json::to_vec(&ids).expect("ids serialize");
                 std::fs::write(&cache, json).map_err(IoError::at("writing", &cache))?;
+                self.llm.set_listed(id, ids.clone());
                 *listing = Listing { ids, error: None };
             }
             Err(e) => {
@@ -947,7 +955,7 @@ fn provider_info(
             .collect(),
         has_api_key: !p.api_key.is_empty(),
         rules: p.models.clone(),
-        protocols: p.protocols.clone(),
+        overrides: p.overrides.clone(),
         models,
         listed: listing.ids,
         names,
@@ -966,16 +974,7 @@ fn alias_info(catalog: &Catalog, m: &ModelConfig, name: &str, c: &ModelAlias) ->
         let p = m.providers.get(provider)?;
         Some(model_info(catalog, provider, p, &endpoints(p), id))
     });
-    let mut info = target.unwrap_or_else(|| {
-        let none = ProviderSettings::default();
-        model_info(catalog, ALIAS_PROVIDER, &none, &BTreeMap::new(), name)
-    });
-    info.model_ref = alias_ref(name);
-    info.id = name.to_owned();
-    info.name = name.to_owned();
-    info.pinned = false;
-    info.target = Some(c.clone());
-    info
+    rumu_llm::alias_info(catalog, name, c, target)
 }
 
 /// The presets offered: the built-in ones, then the catalog's other
@@ -1182,7 +1181,7 @@ mod tests {
             endpoints: BTreeMap::new(),
             api_key: key.map(Into::into),
             models: vec![" m ".into(), "m".into(), "n".into()],
-            protocols: BTreeMap::new(),
+            overrides: BTreeMap::new(),
         }
     }
 
@@ -1445,7 +1444,7 @@ mod tests {
                 endpoints: info.presets[n + 1].endpoints.clone(),
                 api_key: None,
                 models: vec!["*".into()],
-                protocols: BTreeMap::new(),
+                overrides: BTreeMap::new(),
             })
             .unwrap();
         assert_eq!(info.providers[0].name, "Zeta");

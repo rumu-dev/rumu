@@ -36,6 +36,7 @@ use crate::{StdioError, StdioPlugin};
 use super::WorkspacePlugin;
 use super::cards::{Card, CardsDir};
 use super::decks::{DeckFile, DecksDir};
+use super::models::Models;
 use super::registry::{Entry, WorkspacesDir};
 use super::session::{
     AssistantSessions, BranchNode, Branches, ByAssistant, Session, SessionPart, Sessions,
@@ -70,6 +71,7 @@ const ROUTES: &[(&str, &dyn Node)] = &[
     ("/tasks/{id}/output", &TaskOutput),
     ("/mcp", &Mcp),
     ("/mcp/{server}", &McpServer),
+    ("/models", &Models),
     ("/workspaces", &WorkspacesDir),
     ("/workspaces/{name}", &Entry),
 ];
@@ -964,7 +966,7 @@ mod tests {
         assert_eq!(params("/sessions/s1/branches/b1"), "sid=s1 bid=b1");
         assert_eq!(params("/cards/self/notes/x.md"), "path=self/notes/x.md");
         assert!(ROUTER.at("/sessions/s1/a/b").is_err());
-        let roots = "cards decks sessions skills tasks mcp workspaces";
+        let roots = "cards decks sessions skills tasks mcp models workspaces";
         assert_eq!(ROOTS.join(" "), roots);
     }
 

@@ -6393,10 +6393,7 @@ async fn agent_full_context_changes_only_the_effort() {
     );
     let (text, err) = result_text(&nodes, "e2");
     assert!(err, "{text}");
-    assert!(
-        text.contains("`p/other` is not a model alias (aliases: none)"),
-        "{text}"
-    );
+    assert!(text.contains("`p/other` is not an enabled model"), "{text}");
 }
 
 /// A path with no `model.use` marker runs on its assistant's model: an

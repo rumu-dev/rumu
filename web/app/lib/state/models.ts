@@ -213,17 +213,18 @@ export function resolvePick(use: ModelUse | null): Resolved | null {
   }
 }
 
-const ORDER: Effort[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+/** Every effort, lowest first. */
+export const EFFORTS: Effort[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 
 /** The effort in `allowed` nearest to `e` (the higher on a tie), as the
  *  server resolves it. */
 export function nearestEffort(e: Effort, allowed: Effort[]): Effort {
-  const i = ORDER.indexOf(e)
+  const i = EFFORTS.indexOf(e)
   let best = allowed[0]
   for (const a of allowed) {
-    const d = Math.abs(ORDER.indexOf(a) - i)
-    const bd = Math.abs(ORDER.indexOf(best) - i)
-    if (d < bd || (d === bd && ORDER.indexOf(a) > ORDER.indexOf(best))) best = a
+    const d = Math.abs(EFFORTS.indexOf(a) - i)
+    const bd = Math.abs(EFFORTS.indexOf(best) - i)
+    if (d < bd || (d === bd && EFFORTS.indexOf(a) > EFFORTS.indexOf(best))) best = a
   }
   return best
 }

@@ -51,9 +51,9 @@ use genai::{Client, ModelIden, ServiceTarget};
 use rumu_blob::Blobs;
 use rumu_core::{
     ALIAS_PROVIDER, Attachment, AttachmentKind, CallStats, CompactSettings, Content, Effort,
-    ModelAlias, ModelConfig, ModelInfo, ModelPick, Node, NodeBody, Protocol, ProviderSettings,
-    ReasoningBlock, Role, Roles, SCRATCH_WORKSPACE, Segment, Titles, ToolCall, ToolSpec, Usage,
-    image_label, split_model_ref,
+    ModelAlias, ModelConfig, ModelInfo, ModelOverride, ModelPick, Node, NodeBody, Protocol,
+    ProviderSettings, ReasoningBlock, Role, Roles, SCRATCH_WORKSPACE, Segment, Titles, ToolCall,
+    ToolSpec, Usage, enabled_models, image_label, split_model_ref,
 };
 use rumu_kernel::{Budget, Delta, Llm, LlmError, LlmResponse, OnDelta};
 use serde_json::{Value, json};
@@ -77,6 +77,9 @@ const USER_AGENT: &str = concat!("rumu/", env!("CARGO_PKG_VERSION"));
 #[derive(Default)]
 pub struct GenaiLlm {
     config: RwLock<Arc<Resolved>>,
+    /// The ids each provider lists, as last fetched: what its patterns
+    /// enable ([`enabled_models`]).
+    listed: RwLock<BTreeMap<String, Vec<String>>>,
     /// Where the projection reads attachment bytes from; `None` projects
     /// every image as its stand-in text.
     blobs: Option<Blobs>,
@@ -136,7 +139,11 @@ impl GenaiLlm {
         let mut providers = BTreeMap::new();
         for (id, p) in &config.providers {
             let endpoints = endpoints(p);
-            if let Some((m, _)) = p.protocols.iter().find(|(_, x)| !endpoints.contains_key(x)) {
+            let held = p
+                .overrides
+                .iter()
+                .filter_map(|(m, o)| Some((m, o.protocol?)));
+            if let Some((m, _)) = held.clone().find(|(_, x)| !endpoints.contains_key(x)) {
                 return Err(LlmError::NoEndpoint(format!("{id}/{m}")));
             }
             let clients = endpoints
@@ -189,6 +196,14 @@ impl GenaiLlm {
     fn resolved(&self) -> Arc<Resolved> {
         self.config.read().expect("llm config lock").clone()
     }
+
+    /// Provider `id` lists `ids` (its patterns enable those).
+    pub fn set_listed(&self, id: &str, ids: Vec<String>) {
+        self.listed
+            .write()
+            .expect("llm listed lock")
+            .insert(id.to_owned(), ids);
+    }
 }
 
 /// A provider's endpoints: its preset's, with its own over them (an empty
@@ -229,8 +244,8 @@ pub fn protocol_for(
     endpoints: &Endpoints,
     id: &str,
 ) -> Option<Protocol> {
-    if let Some(held) = p.protocols.get(id) {
-        return endpoints.contains_key(held).then_some(*held);
+    if let Some(held) = p.overrides.get(id).and_then(|o| o.protocol) {
+        return endpoints.contains_key(&held).then_some(held);
     }
     catalog
         .native(id)
@@ -247,32 +262,71 @@ pub fn model_info(
     endpoints: &Endpoints,
     id: &str,
 ) -> ModelInfo {
+    let set = p.overrides.get(id).cloned().unwrap_or_default();
     let protocol = protocol_for(catalog, p, endpoints, id);
+    let native = catalog.native(id);
     let home = p.preset.as_deref().map(presets::home);
     let found = catalog.lookup(home, id);
     let known = found.map(|(_, m)| m);
     // A variant's price is its own (fast tiers cost more); the rest is the
     // model's it extends.
     let known_as = found.map(|(s, _)| s).filter(|s| *s != id);
+    // The fallback efforts are those of the protocol it would run on
+    // unheld.
+    let auto = native
+        .into_iter()
+        .chain(Protocol::FALLBACK)
+        .find(|x| endpoints.contains_key(x));
+    let base = ModelOverride {
+        protocol: auto,
+        context: known.and_then(|m| m.context),
+        output: known.and_then(|m| m.output),
+        efforts: Some(match known {
+            Some(m) => m.efforts.clone(),
+            None => protocol.map(catalog::default_efforts).unwrap_or_default(),
+        }),
+        image_input: Some(known.is_none_or(|m| m.image_input)),
+    };
     ModelInfo {
         model_ref: format!("{provider}/{id}"),
         id: id.to_owned(),
         name: catalog.name(home, id),
         protocol,
-        native: catalog.native(id),
+        native,
         pinned: p.pinned.iter().any(|x| x == id),
-        efforts: match known {
-            Some(m) => m.efforts.clone(),
-            None => protocol.map(catalog::default_efforts).unwrap_or_default(),
-        },
-        context: known.and_then(|m| m.context),
-        output: known.and_then(|m| m.output),
-        image_input: known.is_none_or(|m| m.image_input),
+        efforts: set
+            .efforts
+            .or_else(|| base.efforts.clone())
+            .unwrap_or_default(),
+        context: set.context.or(base.context),
+        output: set.output.or(base.output),
+        image_input: set.image_input.or(base.image_input).unwrap_or(true),
         cost: known.filter(|_| known_as.is_none()).and_then(|m| m.cost),
         known: known.is_some(),
         known_as: known_as.map(str::to_owned),
         target: None,
+        base,
     }
+}
+
+/// Alias `name` for `c`: what is known of `target` (the model it stands
+/// for, `None` when no provider has it), under the alias's own ref and name.
+pub fn alias_info(
+    catalog: &Catalog,
+    name: &str,
+    c: &ModelAlias,
+    target: Option<ModelInfo>,
+) -> ModelInfo {
+    let mut info = target.unwrap_or_else(|| {
+        let none = ProviderSettings::default();
+        model_info(catalog, ALIAS_PROVIDER, &none, &BTreeMap::new(), name)
+    });
+    info.model_ref = format!("{ALIAS_PROVIDER}/{name}");
+    info.id = name.to_owned();
+    info.name = name.to_owned();
+    info.pinned = false;
+    info.target = Some(c.clone());
+    info
 }
 
 /// The URL paths are appended to: Anthropic endpoints are given without
@@ -733,12 +787,37 @@ impl Llm for GenaiLlm {
             .map(|t| t.model_ref)
     }
 
-    fn aliases(&self) -> Vec<String> {
+    fn models(&self) -> Vec<ModelInfo> {
         let r = self.resolved();
-        r.aliases
-            .keys()
-            .map(|n| format!("{ALIAS_PROVIDER}/{n}"))
-            .collect()
+        let listed = self.listed.read().expect("llm listed lock");
+        let info = |provider: &str, id: &str| {
+            let p = r.providers.get(provider)?;
+            Some(model_info(
+                &r.catalog,
+                provider,
+                &p.settings,
+                &p.endpoints,
+                id,
+            ))
+        };
+        let mut out: Vec<ModelInfo> = r
+            .aliases
+            .iter()
+            .map(|(name, c)| {
+                let target = split_model_ref(&c.model).and_then(|(p, id)| info(p, id));
+                alias_info(&r.catalog, name, c, target)
+            })
+            .collect();
+        for (id, p) in &r.providers {
+            let ids = listed.get(id).map(Vec::as_slice).unwrap_or_default();
+            let mut models: Vec<ModelInfo> = enabled_models(&p.settings.models, ids)
+                .iter()
+                .filter_map(|m| info(id, m))
+                .collect();
+            models.sort_by_key(|m| !m.pinned);
+            out.extend(models);
+        }
+        out
     }
 }
 
@@ -2537,6 +2616,26 @@ mod tests {
     }
 
     #[test]
+    fn overrides_win_over_the_catalog_and_take_the_old_protocols() {
+        let p: ProviderSettings = serde_json::from_value(json!({
+            "endpoints": { "openai": "https://gw.example/v1", "anthropic": "https://gw.example" },
+            "models": ["*"],
+            "protocols": { "g/x": "anthropic" },
+            "overrides": { "g/x": { "context": 1_000_000, "efforts": ["low", "high"] } },
+        }))
+        .unwrap();
+        let o = &p.overrides["g/x"];
+        assert_eq!(o.protocol, Some(Protocol::Anthropic));
+        let m = model_info(&Catalog::default(), "gw", &p, &endpoints(&p), "g/x");
+        assert_eq!(m.protocol, Some(Protocol::Anthropic));
+        assert_eq!(m.context, Some(1_000_000));
+        assert_eq!(m.efforts, [Effort::Low, Effort::High]);
+        // Unknown to the catalog: the base is the fallback.
+        assert_eq!(m.base.context, None);
+        assert_eq!(m.base.protocol, Some(Protocol::Openai));
+    }
+
+    #[test]
     fn models_run_on_their_native_protocol_then_the_fallbacks() {
         let catalog = Catalog::default();
         let mut p = ProviderSettings {
@@ -2568,8 +2667,8 @@ mod tests {
         assert!(!endpoints(&off).contains_key(&Protocol::OpenaiResponses));
 
         // Held to one: only that, if there.
-        p.protocols.insert("gpt-9".into(), Protocol::Anthropic);
-        p.protocols.insert("gemini-9".into(), Protocol::Gemini);
+        p.overrides.entry("gpt-9".into()).or_default().protocol = Some(Protocol::Anthropic);
+        p.overrides.entry("gemini-9".into()).or_default().protocol = Some(Protocol::Gemini);
         assert_eq!(on(&p, &eps, "gpt-9"), Some(Protocol::Anthropic));
         assert_eq!(on(&p, &eps, "gemini-9"), None);
         assert_eq!(

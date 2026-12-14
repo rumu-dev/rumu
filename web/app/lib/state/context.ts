@@ -12,7 +12,7 @@ import { compactionOf } from './timeline'
 
 /** As the kernel: the window assumed when the catalog does not know it, the
  *  share it compacts at, the room kept for a reply, tokens per image. */
-const UNKNOWN_WINDOW = 128_000
+const UNKNOWN_WINDOW = 256_000
 const RATIO = 0.85
 const RESERVE_REPLY = 20_000
 const RESERVE_BUFFER = 13_000

@@ -619,6 +619,10 @@ pub trait Runtime: History {
     async fn kill_task(&self, _branch: &BranchId, _id: &TaskId) -> Result<TaskInfo> {
         Err(Error::msg("this host has no tasks"))
     }
+    /// The models a sub-agent may run on (see [`Cx::models`]).
+    fn models(&self) -> Vec<crate::ModelInfo> {
+        Vec::new()
+    }
 }
 
 /// A session a tool call starts (`Cx::start_session`): who runs it, what it
@@ -629,7 +633,7 @@ pub struct NewSession {
     pub assistant: String,
     /// Its mounts: the deck's defaults and the project.
     pub mounts: Vec<crate::CardMount>,
-    /// The model alias asked for, and the effort.
+    /// The model asked for, and the effort.
     pub model: Option<String>,
     pub effort: Option<crate::Effort>,
     pub prompt: Content,
@@ -744,6 +748,12 @@ impl Cx {
         let _ = self.index.set(built.clone());
         // Another clone may have won the race; either index is equivalent.
         Ok(self.index.get().cloned().unwrap_or(built))
+    }
+
+    /// The models a sub-agent may run on: the aliases, then each provider's
+    /// enabled models.
+    pub fn models(&self) -> Vec<crate::ModelInfo> {
+        self.runtime.models()
     }
 
     /// Read-only session history.

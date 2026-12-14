@@ -31,7 +31,7 @@ pub(super) struct CreateArgs {
     /// the id of the assistant deck that runs it; yourself when absent
     #[serde(default)]
     assistant: Option<String>,
-    /// a model alias (`rumu/<name>`) to run on instead of its own model
+    /// a model to run on instead of its own (`provider/model-id`, or an alias `rumu/<name>`; `list @rumu:/models`)
     #[serde(default)]
     model: Option<String>,
     /// the reasoning effort to run at

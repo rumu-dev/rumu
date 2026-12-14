@@ -115,8 +115,8 @@ view in the same iteration.
 - **Size** of the view: the last assistant node's `prompt_tokens +
   completion_tokens`, plus about chars/4 for the view nodes after it (1,200
   per image). With no assistant node in the view, chars/4 over all of it.
-- **Window** `w`: the catalog's input limit, else `context`. If neither is
-  known, 128k.
+- **Window** `w`: the model's `context` set on its provider
+  (`overrides`), else the catalog's input limit. If neither is known, 256k.
 - **Threshold**: `min(w − reserve, 0.85·w)`, where `reserve = min(output
   limit, 20k) + 13k`. It is 167k on a 200k window and 850k on a 1M one.
 - `settings.yaml`:

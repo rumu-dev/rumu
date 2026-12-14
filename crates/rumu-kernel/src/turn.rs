@@ -1496,7 +1496,7 @@ pub(crate) struct AgentArgs {
     task: String,
     /// fresh (default): a clean branch here that sees only the task; fork: continue from here with this whole conversation
     mode: Option<Mode>,
-    /// a model alias (`rumu/<name>`) to run on; not with fork
+    /// a model to run on (`provider/model-id`, or an alias `rumu/<name>`; `list @rumu:/models`); not with fork
     model: Option<String>,
     /// the reasoning effort to run at
     effort: Option<Effort>,
@@ -1538,7 +1538,7 @@ impl AgentArgs {
     }
 }
 
-/// The model an `agent` call asks for: an alias, and the effort.
+/// The model an `agent` call asks for, and the effort.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ModelAsk {
     pub model: Option<String>,
@@ -1546,8 +1546,8 @@ pub(crate) struct ModelAsk {
 }
 
 impl Kernel {
-    /// What a sub-agent asking for `model` (an alias) at `effort` runs on:
-    /// that alias, or `base`'s model at `effort`; `None` when it asks for
+    /// What a sub-agent asking for `model` (an alias or an enabled model)
+    /// at `effort` runs on: that model, or `base`'s model at `effort`; `None` when it asks for
     /// neither. `Err` is the refusal.
     pub(crate) fn model_override(
         &self,
@@ -1557,15 +1557,9 @@ impl Kernel {
     ) -> std::result::Result<Option<ModelUse>, String> {
         let model = match model {
             Some(m) => {
-                let aliases = self.llm.aliases();
-                if !aliases.contains(&m) {
+                if !self.llm.models().iter().any(|x| x.model_ref == m) {
                     return Err(format!(
-                        "agent: `{m}` is not a model alias (aliases: {})",
-                        if aliases.is_empty() {
-                            "none".into()
-                        } else {
-                            aliases.join(", ")
-                        }
+                        "agent: `{m}` is not an enabled model; `list @rumu:/models` shows them"
                     ));
                 }
                 m

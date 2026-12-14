@@ -2,8 +2,8 @@
 // Providers: the built-in one (its aliases), then the configured
 // ones: a preset (its endpoints filled in) or a custom address whose
 // endpoints are detected; its key; which of its listed models are enabled
-// (one by one, or every match of a search, new ones included); and the
-// protocol a model is held to.
+// (one by one, or every match of a search, new ones included); and what is
+// set by hand on a model.
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, watchEffect } from 'vue'
 import { t } from '../../i18n'
 import { rumu } from '../../lib/api'
@@ -21,6 +21,7 @@ import {
   ruleMatches,
   rulesEnable,
 } from '../../lib/state/models'
+import type { ModelOverride } from '../../lib/generated/ModelOverride'
 import type { PresetInfo } from '../../lib/generated/PresetInfo'
 import type { Protocol } from '../../lib/generated/Protocol'
 import type { ProviderInfo } from '../../lib/generated/ProviderInfo'
@@ -40,8 +41,8 @@ interface Form {
   api_key: string
   /** The enabling rules: ids, and patterns with `*`. */
   models: string[]
-  /** Models held to a protocol; absent is automatic. */
-  protocols: Record<string, Protocol>
+  /** What is set by hand on a model, by id. */
+  overrides: Record<string, ModelOverride>
 }
 
 /** A new provider's rules: every listed model, until narrowed. */
@@ -95,7 +96,7 @@ function blank(): Form {
     endpoints: {},
     api_key: '',
     models: [],
-    protocols: {},
+    overrides: {},
   }
 }
 
@@ -110,7 +111,7 @@ function fill(p: ProviderInfo | null): void {
           endpoints: { ...p.endpoints },
           api_key: '',
           models: [...p.rules],
-          protocols: { ...p.protocols },
+          overrides: JSON.parse(JSON.stringify(p.overrides)),
         }
       : blank(),
   )
@@ -376,12 +377,12 @@ const choosable = computed(() => usableProtocols.value.length > 1)
 /** What an enabled model runs on, as being edited. */
 function protocolOf(id: string): Protocol | null {
   const native = savedModels.value.get(id)?.native ?? null
-  return protocolFor(form.protocols[id] ?? null, native, usableProtocols.value)
+  return protocolFor(form.overrides[id]?.protocol ?? null, native, usableProtocols.value)
 }
 
-function setProtocol(id: string, protocol: Protocol | null): void {
-  if (protocol) form.protocols[id] = protocol
-  else delete form.protocols[id]
+function setOverride(id: string, o: ModelOverride): void {
+  if (Object.keys(o).length) form.overrides[id] = o
+  else delete form.overrides[id]
 }
 
 // -- saving
@@ -394,13 +395,13 @@ async function save(): Promise<void> {
   const id = form.id.trim()
   const endpoints: Record<string, string> = {}
   for (const p of usableProtocols.value) endpoints[p] = form.endpoints[p]!.trim()
-  const protocols = Object.fromEntries(Object.entries(form.protocols).filter(([m]) => enabled.value.has(m)))
+  const overrides = Object.fromEntries(Object.entries(form.overrides).filter(([m]) => enabled.value.has(m)))
   const params: Record<string, unknown> = {
     id,
     name: form.name.trim(),
     endpoints,
     models: form.models,
-    protocols,
+    overrides,
   }
   if (form.preset) params.preset = form.preset
   if (form.api_key) params.api_key = form.api_key
@@ -795,16 +796,16 @@ async function refreshModels(): Promise<void> {
                   <span
                     v-if="choosable && enabled.has(id)"
                     class="flex-none text-micro"
-                    :class="form.protocols[id] ? 'text-ink-2' : 'text-ink-3'"
+                    :class="form.overrides[id]?.protocol ? 'text-ink-2' : 'text-ink-3'"
                     >{{ PROTOCOL_LABELS[protocolOf(id)!] ?? '—' }}</span
                   >
                   <ModelSettings
                     :provider="saved.id"
                     :id="id"
                     :info="savedModels.get(id)"
-                    :held="form.protocols[id] ?? null"
+                    :override="form.overrides[id] ?? {}"
                     :usable="usableProtocols"
-                    @protocol="setProtocol(id, $event)"
+                    @change="setOverride(id, $event)"
                   />
                 </div>
                 <button

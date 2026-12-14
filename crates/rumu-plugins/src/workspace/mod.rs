@@ -27,6 +27,7 @@ pub(crate) mod backend;
 mod cards;
 mod decks;
 mod history;
+mod models;
 mod mount;
 mod patch;
 mod registry;
