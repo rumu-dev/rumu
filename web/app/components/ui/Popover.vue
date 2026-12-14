@@ -3,8 +3,9 @@
 // and a paper panel floated beside it (default slot, given `close`).
 // Placement is @floating-ui/vue (fixed strategy, flip + shift, its height
 // held to the room on its side), teleported to
-// <body> so no scroller or `overflow: hidden` sheet can clip it; it stays
-// hidden until placed, so it never flashes at 0,0. A pointer down outside
+// <body> so no scroller or `overflow: hidden` sheet can clip it. It is placed
+// in the microtasks of the opening task, before the first paint, so it never
+// shows at 0,0. A pointer down outside
 // both, or Escape, closes it. Once placed, an `[autofocus]` inside takes focus
 // — but for touch, where focus raises a keyboard over the panel. The trigger's
 // box may shrink, so a chip in a tight row truncates instead of overflowing.
@@ -100,8 +101,7 @@ watch(open, (v) => {
   }
 })
 
-// The panel is hidden until placed, and a hidden element can't take focus:
-// wait for the render that reveals it.
+// Focus once placed: before that the panel sits at 0,0.
 watch(
   isPositioned,
   (v) => {
@@ -130,7 +130,7 @@ onBeforeUnmount(close)
         ref="panel"
         :role="role"
         :aria-label="label"
-        :style="{ ...floatingStyles, visibility: isPositioned ? 'visible' : 'hidden' }"
+        :style="floatingStyles"
         class="z-60 overflow-y-auto rounded-card border border-line-soft bg-surface shadow-pop"
         :class="
           menu
