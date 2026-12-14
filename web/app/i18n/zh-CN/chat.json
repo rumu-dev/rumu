@@ -15,7 +15,7 @@
     "deleteWarning": "此操作无法撤销。",
     "lastActive": "上次活跃 {at}",
     "actions": "会话操作",
-    "showMore": "再显示 {n} 个",
+    "showMore": "显示更多 ({shown}/{total})",
     "showLess": "收起",
     "newSession": "新会话",
     "projectSettings": "项目设置",

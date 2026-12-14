@@ -5,10 +5,12 @@
 // or in its assistant's when it has none, and stays there whatever it is
 // doing (its dot says that). "Needs you" lists only the sessions that need
 // the user, newest first, each with its project's chip on a second line.
-// Each group carries its sessions, newest first, the newest few until "show
-// more". Dropping a session on another project's group moves it there, on
-// its assistant's group out of its project. At the foot, the connection
-// status.
+// Each group carries its sessions, newest first: its recent few stand open,
+// a quiet group folds to its header line, and more rows come ten at a time.
+// The header sticks to the list's top edge so a long group can always be
+// folded right where the user is. Dropping a session on another project's
+// group moves it there, on its assistant's group out of its project. At the
+// foot, the connection status.
 //
 // Alignment: the column pads 8px; session rows add 12px more, so every line
 // of text starts 20px in from the card's edge on both sides.
@@ -201,8 +203,6 @@ interface Group {
   /** The landing composer is a new session of this group that sending will
    *  create; until then it is only the intent. */
   draft: boolean
-  /** Rows shown before "show more". */
-  peek: number
 }
 
 /** How a session row's menu names its last activity. */
@@ -234,9 +234,14 @@ function keyOn(m: MachineName, id: string): string {
   return m ? `${m}/${id}` : id
 }
 
-/** Rows a group shows before "show more": a long project must not push the
- *  others out of reach. */
-const PEEK = 5
+/** How old a row may be to still count as recent: a group with nothing
+ *  recent, open or needing the user folds to its header line by default.
+ *  Measured against the ticking `now`. */
+const RECENT_MS = 7 * 24 * 60 * 60 * 1000
+/** Recent rows an open group shows by default. */
+const PEEK_MAX = 3
+/** Hidden rows each "show more" click reveals. */
+const PAGE_STEP = 10
 
 type GroupInit = Omit<Group, 'key' | 'sessions' | 'activity' | 'draft'>
 
@@ -249,6 +254,13 @@ function toRow(s: SessionInfo): SessionRow {
 function needsYou(s: SessionInfo): boolean {
   const status = sessionStatus(s)
   return status === 'waiting' || status === 'failed' || (status === 'idle' && isUnseen(s))
+}
+
+/** A row an open group must never hide behind its peek or "show more": the
+ *  open session (where the user is), one still working away, or a finished
+ *  turn they have not seen. */
+function mustShow(s: SessionInfo): boolean {
+  return s.id === state.sessionId || sessionStatus(s) !== 'idle' || isUnseen(s)
 }
 
 /** The open session, when it needed the user as it was opened: it stays in
@@ -294,7 +306,6 @@ function byProject(): Group[] {
       assistant: null,
       machine: m,
       name: p.name,
-      peek: PEEK,
     }))
   const assistantGroup = (id: string, m: MachineName) =>
     group(keyOn(m, id), () => ({
@@ -304,7 +315,6 @@ function byProject(): Group[] {
       assistant: id,
       machine: m,
       name: assistantName(id, m),
-      peek: PEEK,
     }))
   // Empty projects show for the shown machine only.
   for (const p of state.projects) projectGroup(p, machines.current)
@@ -359,7 +369,6 @@ const groups = computed<Group[]>(() => [
     assistant: null,
     machine: '',
     name: '',
-    peek: Infinity,
     sessions: needing.value.map(toRow),
     activity: Infinity,
     draft: false,
@@ -377,6 +386,20 @@ function viewClass(group: Group): string {
 /** The list scrolls apart in each view, as if each had its own. */
 const scroller = ref<{ $el: HTMLElement } | null>(null)
 const scrolled: Record<string, number> = {}
+
+/** After a group sheds rows (folding, or "show less" from its header), keep
+ *  its header in view: a sticky header clicked deep inside a long group
+ *  would otherwise end up above the viewport, out of sight. */
+function keepHeaderInView(group: Group): void {
+  void nextTick(() => {
+    const list = scroller.value?.$el
+    const head = list?.querySelector<HTMLElement>(`[data-group="${CSS.escape(group.key)}"]`)
+    if (!list || !head) return
+    const by = head.getBoundingClientRect().top - list.getBoundingClientRect().top
+    if (by < 0) list.scrollTop += by
+  })
+}
+
 watch(
   () => prefs.sidebarView,
   (view, before) => {
@@ -397,6 +420,19 @@ function groupNeeds(group: Group): number {
   return group.sessions.filter((row) => row.s.id !== state.sessionId && needsYou(row.s)).length
 }
 
+/** A folded group's quiet work, as its header says it: a breathing dot
+ *  while a turn runs, a still one while work sits in the background. */
+function groupRunning(group: Group): 'run' | 'back' | null {
+  if (!collapsed(group)) return null
+  let back = false
+  for (const row of group.sessions) {
+    const status = sessionStatus(row.s)
+    if (status === 'running') return 'run'
+    if (status === 'background') back = true
+  }
+  return back ? 'back' : null
+}
+
 /** Rows of the "needs you" list carry their project's chip. */
 function chipped(group: Group, s: SessionInfo): boolean {
   return group.kind === 'attention' && (!!s.project || multiMachine.value)
@@ -408,25 +444,80 @@ function namesMachine(group: Group): boolean {
   return multiMachine.value && (group.kind === 'project' || group.kind === 'assistant')
 }
 
+/** Is the group folded to its header line? One the user has toggled by hand
+ * stays as they left it; one they have not stands open while anything is
+ * going on in it — a session this week, one still open or working, the
+ * unsent draft — and folds once it has gone quiet. */
 function collapsed(group: Group): boolean {
-  return group.kind !== 'attention' && !!prefs.collapsedProjects[group.key]
+  if (group.kind === 'attention') return false
+  if (prefs.collapsedProjects[group.key] !== undefined) return !!prefs.collapsedProjects[group.key]
+  const cutoff = now.value - RECENT_MS
+  return !(group.draft || group.sessions.some((row) => row.s.touched_at >= cutoff || mustShow(row.s)))
 }
 
 function toggleGroup(group: Group): void {
-  prefs.collapsedProjects[group.key] = !collapsed(group)
+  const next = !collapsed(group)
+  prefs.collapsedProjects[group.key] = next
+  if (next) {
+    extra.value.delete(group.key)
+    keepHeaderInView(group)
+  }
 }
 
-/** Groups unfolded past their peek, for this page's life. */
-const unfolded = ref(new Set<string>())
+/** Rows a group shows past its default, asked for with "show more": kept in
+ *  memory only, forgotten with a reload or a fold of the group. */
+const extra = ref(new Map<string, number>())
 
-/** The newest rows up to the group's peek, plus any older one that is open
- *  or waiting on the user (hiding those would hide where the user is, or
- *  what needs them). */
+/** A group's default rows: its leading recent ones up to PEEK_MAX; with
+ *  nothing recent, none at all when the draft or a must-show row already
+ *  says why the group is open (stale sessions are not pulled into view),
+ *  and otherwise the newest few, so a quiet group opened by hand is not
+ *  empty. */
+function baseOf(group: Group): number {
+  const cutoff = now.value - RECENT_MS
+  let recent = 0
+  for (let i = 0; i < PEEK_MAX && i < group.sessions.length; i++)
+    if (group.sessions[i].s.touched_at >= cutoff) recent++
+  if (recent > 0) return recent
+  if (group.draft || group.sessions.some((row) => mustShow(row.s))) return 0
+  return Math.min(PEEK_MAX, group.sessions.length)
+}
+
+/** The rows an open group shows: its default and asked-for ones, plus any
+ * older row that is open or still working (hiding those would hide where
+ * the user is, or what needs them). The "needs you" list shows them all. */
 function shown(group: Group): SessionRow[] {
-  if (unfolded.value.has(group.key)) return group.sessions
-  return group.sessions.filter(
-    (row, i) => i < group.peek || row.s.id === state.sessionId || waiting.value.has(row.s.id),
-  )
+  if (group.kind === 'attention') return group.sessions
+  const limit = baseOf(group) + (extra.value.get(group.key) ?? 0)
+  return group.sessions.filter((row, i) => i < limit || mustShow(row.s))
+}
+
+/** Rows still hidden behind the group's "show more". */
+function remaining(group: Group): number {
+  return group.sessions.length - shown(group).length
+}
+
+/** Has the group been expanded past its default rows? */
+function isExpanded(group: Group): boolean {
+  return (extra.value.get(group.key) ?? 0) > 0
+}
+
+/** Reveal the next PAGE_STEP hidden rows: the cap advances past them, so a
+ * must-show row sitting at the boundary does not make the click show
+ * nothing. */
+function showMore(group: Group): void {
+  const base = baseOf(group)
+  let i = base + (extra.value.get(group.key) ?? 0)
+  for (let left = PAGE_STEP; i < group.sessions.length && left > 0; i++)
+    if (!mustShow(group.sessions[i].s)) left--
+  extra.value.set(group.key, i - base)
+}
+
+/** Back to the group's default rows, from the footer or the header's
+ *  always-at-hand button. */
+function showLess(group: Group): void {
+  extra.value.delete(group.key)
+  keepHeaderInView(group)
 }
 
 /** The project a session is in, as this client knows it. */
@@ -437,11 +528,6 @@ function projectOf(s: SessionInfo): Project | null {
 /** A chip on a row's second line. */
 const ROW_CHIP =
   'inline-flex h-[18px] min-w-0 max-w-[10rem] items-center gap-1 rounded-full border border-line-soft pr-1.5 pl-1'
-
-function toggleMore(group: Group): void {
-  const set = unfolded.value
-  if (!set.delete(group.key)) set.add(group.key)
-}
 
 /** Groups and rows slide only in the render that reorders them. Vue restarts
  *  every running slide on any re-render of its group, and a prompt brings
@@ -470,15 +556,6 @@ function groupCat(group: Group) {
   const id = group.assistant!
   return assistantCat(namesOf(group.machine).assistants.find((a) => a.id === id) ?? { id })
 }
-
-/** Other sessions with a decision waiting on the user (the open one shows
- *  it in its composer). */
-const waiting = computed(
-  () =>
-    new Set(
-      sortedSessions.value.filter((s) => s.status === 'waiting' && s.id !== state.sessionId).map((s) => s.id),
-    ),
-)
 
 /** Titles are the title model's to write, so a session's can be redone. */
 const titledByModel = computed(() => models.settings?.titles === 'model' && !!models.settings.roles.title)
@@ -700,7 +777,7 @@ const otherLocale = computed<Locale>(
     </button>
 
     <!-- which sessions the list shows -->
-    <div class="mt-2 flex flex-none border-t border-line-soft px-1 pt-2" role="tablist">
+    <div class="mt-2 flex flex-none border-t border-line-soft px-1 pt-2 pb-1.5" role="tablist">
       <div class="flex w-full gap-0.5 rounded-control bg-surface-2 p-0.5">
         <button
           v-for="v in ['all', 'inbox'] as const"
@@ -732,80 +809,100 @@ const otherLocale = computed<Locale>(
       <TransitionGroup
         ref="scroller"
         tag="div"
-        class="scroll-fade flex flex-1 flex-col gap-1 overflow-y-auto px-2 pt-2 pb-3"
+        class="scroll-fade-b flex flex-1 flex-col gap-1 overflow-y-auto px-2 pb-3"
         :move-class="moveClass"
       >
         <section
           v-for="group in groups"
           :key="group.key"
+          :data-group="group.key"
           class="flex flex-col gap-0.5 rounded-control transition-colors duration-150"
           :class="[viewClass(group), { 'bg-brand-soft/40 ring-1 ring-brand/25': dragOver === group.key }]"
           @dragover="overGroup($event, group)"
           @dragleave="leaveGroup($event, group)"
           @drop="dropOn($event, group)"
         >
+          <!-- the header sticks flush to the list's top clip edge while rows
+               scroll under it; -top-px + pt-px seals fractional-zoom seams,
+               -mx-2 + px-2 spans edge to edge, and the hover tint stays on
+               the inner row so hovering never lets rows bleed through -->
           <div
             v-if="group.kind !== 'attention'"
-            class="group/head flex items-stretch rounded-control transition-colors duration-150 hover:bg-surface-2/60"
+            class="sticky -top-px z-10 -mx-2 bg-canvas px-2 pt-px lg:bg-surface"
           >
-            <button
-              type="button"
-              class="flex min-w-0 flex-1 items-center gap-1 py-1.5 pl-1.5 text-left text-micro font-bold text-ink-3"
-              :aria-expanded="!collapsed(group)"
-              @click="toggleGroup(group)"
-            >
-              <Icon
-                name="chevron"
-                :size="12"
-                class="flex-none transition-transform duration-150"
-                :class="{ 'rotate-90': !collapsed(group) }"
-              />
-              <ProjectSeal v-if="group.project" :project="group.project" :size="16" class="mr-0.5" />
-              <AssistantAvatar
-                v-else-if="group.assistant"
-                :id="group.assistant"
-                :cat="groupCat(group)"
-                :size="16"
-                class="mr-0.5"
-              />
-              <!-- another machine's group names it on a second line -->
-              <span class="flex min-w-0 flex-col">
-                <span class="truncate text-meta text-ink-2">{{ group.name }}</span>
-                <span v-if="namesMachine(group)" class="mt-1 self-start font-normal" :class="ROW_CHIP">
-                  <Icon name="machine" :size="11" class="flex-none" />
-                  <span class="truncate">{{ machineLabel(group.machine) }}</span>
-                </span>
-              </span>
-              <span
-                v-if="groupNeeds(group)"
-                class="mr-1 ml-auto flex-none rounded-full bg-brand-soft px-1.5 leading-4.5 text-brand-strong tabular-nums"
-                :title="t('chat.sidebar.attention')"
-                >{{ groupNeeds(group) }}</span
-              >
-            </button>
             <div
-              class="flex flex-none items-center gap-1 py-1.5 pr-1.5 transition-opacity duration-150 pointer-fine:opacity-0 pointer-fine:group-hover/head:opacity-100 pointer-fine:focus-within:opacity-100"
+              class="group/head flex items-stretch rounded-control transition-colors duration-150 hover:bg-surface-2/60"
             >
               <button
-                v-if="group.kind === 'project' || group.kind === 'assistant'"
                 type="button"
-                class="icon-btn size-6"
-                :title="t('chat.sidebar.newSession')"
-                :aria-label="t('chat.sidebar.newSession')"
-                @click.stop="newIn(group)"
+                class="flex min-w-0 flex-1 items-center gap-1 py-1.5 pr-1.5 pl-1.5 text-left text-micro font-bold text-ink-3"
+                :aria-expanded="!collapsed(group)"
+                @click="toggleGroup(group)"
               >
-                <Icon name="plus" :size="14" />
+                <Icon
+                  name="chevron"
+                  :size="12"
+                  class="flex-none transition-transform duration-150"
+                  :class="{ 'rotate-90': !collapsed(group) }"
+                />
+                <ProjectSeal v-if="group.project" :project="group.project" :size="16" class="mr-0.5" />
+                <AssistantAvatar
+                  v-else-if="group.assistant"
+                  :id="group.assistant"
+                  :cat="groupCat(group)"
+                  :size="16"
+                  class="mr-0.5"
+                />
+                <!-- another machine's group names it on a second line -->
+                <span class="flex min-w-0 flex-col">
+                  <span class="truncate text-meta text-ink-2">{{ group.name }}</span>
+                  <span v-if="namesMachine(group)" class="mt-1 self-start font-normal" :class="ROW_CHIP">
+                    <Icon name="machine" :size="11" class="flex-none" />
+                    <span class="truncate">{{ machineLabel(group.machine) }}</span>
+                  </span>
+                </span>
+                <span
+                  v-if="groupNeeds(group) || groupRunning(group)"
+                  class="ml-auto flex flex-none items-center gap-1.5"
+                >
+                  <span
+                    v-if="groupRunning(group)"
+                    class="size-1.5 flex-none rounded-full bg-pine"
+                    :class="{ 'dot-live dot-run': groupRunning(group) === 'run' }"
+                    :title="t(groupRunning(group) === 'run' ? 'common.working' : 'chat.sidebar.background')"
+                  />
+                  <span
+                    v-if="groupNeeds(group)"
+                    class="rounded-full bg-brand-soft px-1.5 leading-4.5 text-brand-strong tabular-nums"
+                    :title="t('chat.sidebar.attention')"
+                    >{{ groupNeeds(group) }}</span
+                  >
+                </span>
               </button>
-              <button
-                v-if="group.project"
-                type="button"
-                class="icon-btn size-6"
-                :title="t('chat.sidebar.projectSettings')"
-                :aria-label="t('chat.sidebar.projectSettings')"
-                @click.stop="openGroupSettings(group)"
+              <div
+                class="flex flex-none items-center gap-0.5 py-1.5 pr-1.5 pointer-fine:hidden pointer-fine:group-hover/head:flex pointer-fine:group-focus-within/head:flex"
               >
-                <Icon name="settings" :size="13" />
-              </button>
+                <button
+                  v-if="group.kind === 'project' || group.kind === 'assistant'"
+                  type="button"
+                  class="icon-btn size-6"
+                  :title="t('chat.sidebar.newSession')"
+                  :aria-label="t('chat.sidebar.newSession')"
+                  @click.stop="newIn(group)"
+                >
+                  <Icon name="plus" :size="14" />
+                </button>
+                <button
+                  v-if="group.project"
+                  type="button"
+                  class="icon-btn size-6"
+                  :title="t('chat.sidebar.projectSettings')"
+                  :aria-label="t('chat.sidebar.projectSettings')"
+                  @click.stop="openGroupSettings(group)"
+                >
+                  <Icon name="settings" :size="13" />
+                </button>
+              </div>
             </div>
           </div>
 
@@ -995,18 +1092,31 @@ const otherLocale = computed<Locale>(
           >
             {{ t('chat.sidebar.attentionEmpty') }}
           </p>
-          <button
-            v-if="!collapsed(group) && group.sessions.length > group.peek"
-            type="button"
-            class="-mt-1 mb-1 self-start rounded-control py-1 pl-3 pr-2 text-micro text-ink-3 transition-colors duration-150 hover:text-ink-2"
-            @click="toggleMore(group)"
+          <div
+            v-if="
+              group.kind !== 'attention' && !collapsed(group) && (remaining(group) > 0 || isExpanded(group))
+            "
+            class="mb-1 flex items-center justify-between pr-2.5 pl-5.5"
           >
-            {{
-              unfolded.has(group.key)
-                ? t('chat.sidebar.showLess')
-                : t('chat.sidebar.showMore', { n: group.sessions.length - shown(group).length })
-            }}
-          </button>
+            <button
+              v-if="remaining(group) > 0"
+              type="button"
+              class="-ml-1.5 rounded-control px-1.5 py-1 text-micro text-ink-3 tabular-nums transition-colors duration-150 hover:bg-surface-2/60 hover:text-ink-2"
+              @click="showMore(group)"
+            >
+              {{ t('chat.sidebar.showMore', { shown: shown(group).length, total: group.sessions.length }) }}
+            </button>
+            <button
+              v-if="isExpanded(group)"
+              type="button"
+              class="icon-btn -mr-1.5 ml-auto size-6"
+              :title="t('chat.sidebar.showLess')"
+              :aria-label="t('chat.sidebar.showLess')"
+              @click="showLess(group)"
+            >
+              <Icon name="chev-up" :size="14" />
+            </button>
+          </div>
         </section>
       </TransitionGroup>
     </div>

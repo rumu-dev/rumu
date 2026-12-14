@@ -15,7 +15,7 @@
     "deleteWarning": "This can't be undone.",
     "lastActive": "Last active {at}",
     "actions": "Session actions",
-    "showMore": "Show {n} more",
+    "showMore": "Show more ({shown}/{total})",
     "showLess": "Show less",
     "newSession": "New session",
     "projectSettings": "Project settings",

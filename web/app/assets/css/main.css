@@ -1823,6 +1823,12 @@
     mask-image: linear-gradient(to bottom, transparent, #000 20px, #000 calc(100% - 20px), transparent);
   }
 
+  /* the same at the foot only, for a list whose own sticky headers sit at
+     the top edge — a top fade would wash them out */
+  .scroll-fade-b {
+    mask-image: linear-gradient(to bottom, #000, #000 calc(100% - 20px), transparent);
+  }
+
   /* the same, sideways, for a single-row strip that scrolls horizontally */
   .scroll-fade-x {
     mask-image: linear-gradient(to right, transparent, #000 16px, #000 calc(100% - 40px), transparent);
