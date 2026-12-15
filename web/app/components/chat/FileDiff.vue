@@ -22,6 +22,9 @@ const props = withDefaults(
     path: string
     args: Record<string, unknown> | null
     clip?: boolean
+    /** The grammar, when the path does not tell it (a card's view is
+     *  markdown, but a card path has no extension). */
+    lang?: string
   }>(),
   { clip: false },
 )
@@ -90,7 +93,7 @@ const limit = computed(() => (clipped.value ? CLIP_ROWS : MAX_ROWS))
 /** Only shown rows are highlighted; reading grammarVersion inside (via
  * highlightLine) re-highlights them once a lazily loaded grammar lands. */
 const shown = computed(() => {
-  const lang = langForPath(props.path)
+  const lang = props.lang ?? langForPath(props.path)
   return rows.value.slice(0, limit.value).map((r) => {
     if (r.kind !== 'line') return r
     if (r.text.length <= MAX_LINE) return { ...r, html: highlightLine(r.text, lang), cut: 0 }

@@ -154,6 +154,7 @@ const paths: Record<string, string> = {
   running: mdiProgressClock,
   cancelled: mdiStopCircleOutline,
   lost: mdiHelpCircleOutline,
+  help: mdiHelpCircleOutline,
   timer: mdiTimerOutline,
 }
 </script>

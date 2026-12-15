@@ -8,6 +8,7 @@
 
 import type { Branch } from './generated/Branch'
 import type { Content } from './generated/Content'
+import type { FilePatch } from './generated/FilePatch'
 import type { BranchId } from './generated/BranchId'
 import type { Node } from './generated/Node'
 import type { NodeId } from './generated/NodeId'
@@ -356,8 +357,17 @@ export interface MountRequest {
   project?: boolean
 }
 
-/** A card write into a deck that is not `from`'s own: `content` at `path`,
- * moved from `move_from` when set. */
+/** One end of a card move: a card `path` in the deck `deck`. */
+export interface CardRef {
+  deck: string
+  deck_id: string
+  path: string
+}
+
+/** A card write into a deck that is not `from`'s own: `content` (the view as
+ * it will be stored) at `path`, moved from `move_from` when set. `patch` diffs
+ * it against the view it starts from (a move's source, else the card it
+ * overwrites); null for a new card, which shows whole. */
 export interface WriteRequest {
   kind: 'card_write'
   from: string
@@ -365,12 +375,14 @@ export interface WriteRequest {
   deck: string
   deck_id: string
   path: string
-  move_from?: string | null
+  move_from?: CardRef | null
+  patch?: FilePatch | null
   content: string
 }
 
 /** Deleting a card of a deck that is not `from`'s own: `content` (its view)
- * at `path`. */
+ * at `path`. With `moved_to`, the card is not gone but leaving this deck in
+ * a move (the other end is asked as a write). */
 export interface DeleteRequest {
   kind: 'card_delete'
   from: string
@@ -378,6 +390,7 @@ export interface DeleteRequest {
   deck: string
   deck_id: string
   path: string
+  moved_to?: CardRef | null
   content: string
 }
 
