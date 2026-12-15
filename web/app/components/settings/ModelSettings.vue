@@ -23,6 +23,8 @@ const props = defineProps<{
   override: ModelOverride
   /** The protocols the provider has endpoints for. */
   usable: Protocol[]
+  /** Its machine runs an older rumu, which takes only the protocol. */
+  onlyProtocol?: boolean
 }>()
 const emit = defineEmits<{ change: [override: ModelOverride] }>()
 
@@ -163,7 +165,7 @@ function usd(n: number): string {
         {{ t('settings.notInCatalog') }}
       </p>
 
-      <div class="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-1.5 text-meta">
+      <div v-if="!onlyProtocol" class="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-1.5 text-meta">
         <template v-for="f in limits" :key="f.key">
           <label :for="`${id}-${f.key}`" class="text-ink-3">{{ f.label }}</label>
           <input
@@ -202,7 +204,7 @@ function usd(n: number): string {
         </template>
       </div>
       <button
-        v-if="overridden"
+        v-if="overridden && !onlyProtocol"
         type="button"
         class="self-start text-meta text-ink-3 transition-colors hover:text-ink-2"
         @click="reset"

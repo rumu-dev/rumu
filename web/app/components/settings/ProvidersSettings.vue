@@ -100,6 +100,15 @@ function blank(): Form {
   }
 }
 
+/** What is set by hand on its models. A machine on an older rumu has only
+ *  `protocols` (drop once every machine sends `overrides`). */
+function overridesOf(p: ProviderInfo): Record<string, ModelOverride> {
+  const old = (p as { protocols?: Record<string, Protocol> }).protocols
+  if (!p.overrides)
+    return Object.fromEntries(Object.entries(old ?? {}).map(([id, protocol]) => [id, { protocol }]))
+  return JSON.parse(JSON.stringify(p.overrides))
+}
+
 function fill(p: ProviderInfo | null): void {
   Object.assign(
     form,
@@ -111,7 +120,7 @@ function fill(p: ProviderInfo | null): void {
           endpoints: { ...p.endpoints },
           api_key: '',
           models: [...p.rules],
-          overrides: JSON.parse(JSON.stringify(p.overrides)),
+          overrides: overridesOf(p),
         }
       : blank(),
   )
@@ -401,8 +410,13 @@ async function save(): Promise<void> {
     name: form.name.trim(),
     endpoints,
     models: form.models,
-    overrides,
   }
+  if (saved.value && !saved.value.overrides) {
+    // An older rumu takes only the protocols.
+    params.protocols = Object.fromEntries(
+      Object.entries(overrides).flatMap(([m, o]) => (o.protocol ? [[m, o.protocol]] : [])),
+    )
+  } else params.overrides = overrides
   if (form.preset) params.preset = form.preset
   if (form.api_key) params.api_key = form.api_key
   // Its list changes only with where it is reached and how.
@@ -805,6 +819,7 @@ async function refreshModels(): Promise<void> {
                     :info="savedModels.get(id)"
                     :override="form.overrides[id] ?? {}"
                     :usable="usableProtocols"
+                    :only-protocol="!saved.overrides"
                     @change="setOverride(id, $event)"
                   />
                 </div>
