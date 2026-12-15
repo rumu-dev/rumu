@@ -196,11 +196,46 @@
     "workspaceDeleteHint": "挂载它的项目将一并移除它。",
     "before": "修改前",
     "after": "修改后",
-    "writeTitle": "{from} 想写入 {deck}",
-    "writeHint": "卡片 {path}，内容如上。",
-    "deleteTitle": "{from} 想删除 {deck} 中的卡片",
-    "deleteHint": "删除卡片 {path}，内容如上；历史版本仍可查阅。",
-    "moveHint": "把 {source} 移到 {path}，内容如上。",
+    "writeNewTitle": "{from} 想在 {deck} 新建卡片",
+    "writeTitle": "{from} 想修改 {deck} 里的卡片",
+    "deleteTitle": "{from} 想删除 {deck} 里的卡片",
+    "moveTitle": "{from} 想移动 {deck} 里的卡片",
+    "moveInTitle": "{from} 想把一张卡片移入 {deck}",
+    "moveOutTitle": "{from} 想把一张卡片移出 {deck}",
+    "sameHint": "卡片内容没有变化。",
+    "wholeHint": "内容太长，没有逐行比较；上面是改后的全文。",
+    "scopeTitle": "授权范围",
+    "scopeOnce": "只放行这一次，下次照样询问。",
+    "scope": {
+      "write": {
+        "session": "本会话里 {from} 再在 {deck} 新建、修改、删除或移动卡片，都不再询问；rumu 重启后需要重新确认。",
+        "always": "以后 {from} 在任何会话里在 {deck} 新建、修改、删除或移动卡片，都不再询问。"
+      },
+      "ask": {
+        "session": "本会话里 {from} 再请 {to} 做任务（新开会话，或给它已有的会话发消息），都不再询问；rumu 重启后需要重新确认。",
+        "always": "以后 {from} 在任何会话里请 {to} 做任务（新开会话，或给它已有的会话发消息），都不再询问。"
+      },
+      "mount": {
+        "session": "本会话里 {from} 再挂载 {deck}，都不再询问；rumu 重启后需要重新确认。",
+        "always": "以后 {from} 在任何会话里挂载 {deck}，都不再询问。"
+      },
+      "link": {
+        "session": "本会话里 {from} 再把 {to} 里的卡片链接到别的卡组，都不再询问；rumu 重启后需要重新确认。",
+        "always": "以后 {from} 在任何会话里把 {to} 里的卡片链接到别的卡组，都不再询问。"
+      },
+      "configure": {
+        "session": "本会话里 {from} 再修改 {deck} 的配置（挂载与委派授权除外，那些每次都问），都不再询问；rumu 重启后需要重新确认。",
+        "always": "以后 {from} 在任何会话里修改 {deck} 的配置（挂载与委派授权除外，那些每次都问），都不再询问。"
+      },
+      "create": {
+        "session": "本会话里 {from} 再创建助手、项目或卡组，不论名字（带挂载或委派授权的除外，那些每次都问），都不再询问；rumu 重启后需要重新确认。",
+        "always": "以后 {from} 在任何会话里创建助手、项目或卡组，不论名字（带挂载或委派授权的除外，那些每次都问），都不再询问。"
+      },
+      "workspace": {
+        "session": "本会话里 {from} 再修改或删除工作区 {name}，都不再询问；rumu 重启后需要重新确认。",
+        "always": "以后 {from} 在任何会话里修改或删除工作区 {name}，都不再询问。"
+      }
+    },
     "linkTitle": "{from} 想链接 {to} 里的一张卡片",
     "linkHint": "{path} 会把 {target} 展示给所有挂载它所在卡组的会话。",
     "deny": "不允许",

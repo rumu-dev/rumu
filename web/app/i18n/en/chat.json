@@ -196,11 +196,46 @@
     "workspaceDeleteHint": "Projects that mount it lose it too.",
     "before": "Before",
     "after": "After",
-    "writeTitle": "{from} wants to write to {deck}",
-    "writeHint": "The card {path}, as shown above.",
+    "writeNewTitle": "{from} wants to add a card to {deck}",
+    "writeTitle": "{from} wants to change a card in {deck}",
     "deleteTitle": "{from} wants to delete a card from {deck}",
-    "deleteHint": "Deletes the card {path}, shown above; its history stays.",
-    "moveHint": "Moves {source} to {path}, as shown above.",
+    "moveTitle": "{from} wants to move a card within {deck}",
+    "moveInTitle": "{from} wants to move a card into {deck}",
+    "moveOutTitle": "{from} wants to move a card out of {deck}",
+    "sameHint": "The card's text stays the same.",
+    "wholeHint": "Too long to compare line by line; above is the whole new text.",
+    "scopeTitle": "What an allowance covers",
+    "scopeOnce": "Lets this one through; the next one asks again.",
+    "scope": {
+      "write": {
+        "session": "In this session, {from} may add, change, delete or move cards in {deck} without asking again (until rumu restarts).",
+        "always": "From now on, {from} may add, change, delete or move cards in {deck} without asking, in every session."
+      },
+      "ask": {
+        "session": "In this session, {from} may hand {to} tasks (in a new session or one it already has) without asking again (until rumu restarts).",
+        "always": "From now on, {from} may hand {to} tasks (in a new session or one it already has) without asking, in every session."
+      },
+      "mount": {
+        "session": "In this session, {from} may mount {deck} without asking again (until rumu restarts).",
+        "always": "From now on, {from} may mount {deck} without asking, in every session."
+      },
+      "link": {
+        "session": "In this session, {from} may link cards of {to} into other decks without asking again (until rumu restarts).",
+        "always": "From now on, {from} may link cards of {to} into other decks without asking, in every session."
+      },
+      "configure": {
+        "session": "In this session, {from} may change the configuration of {deck} (except its mounts and who may ask it, which are asked every time) without asking again (until rumu restarts).",
+        "always": "From now on, {from} may change the configuration of {deck} (except its mounts and who may ask it, which are asked every time) without asking, in every session."
+      },
+      "create": {
+        "session": "In this session, {from} may create an assistant, project or deck of any name (except ones with mounts or who may ask them, which are asked every time) without asking again (until rumu restarts).",
+        "always": "From now on, {from} may create an assistant, project or deck of any name (except ones with mounts or who may ask them, which are asked every time) without asking, in every session."
+      },
+      "workspace": {
+        "session": "In this session, {from} may change or delete the workspace {name} without asking again (until rumu restarts).",
+        "always": "From now on, {from} may change or delete the workspace {name} without asking, in every session."
+      }
+    },
     "linkTitle": "{from} wants to link a card from {to}",
     "linkHint": "{path} would show {target} to every session that mounts its deck.",
     "deny": "Don't allow",

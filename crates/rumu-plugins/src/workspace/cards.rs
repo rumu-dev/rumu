@@ -16,7 +16,7 @@ use super::tools::{
 };
 use super::vfs::{At, Node, Out};
 use super::{history, patch};
-use crate::approve::{approve, deck_name};
+use crate::approve::{allowed, approve, deck_name};
 
 /// `/cards`: the mount points.
 pub(super) struct CardsDir;
@@ -444,33 +444,73 @@ impl WorkspacePlugin {
                 }
             }
         }
-        // Writing to (or moving out of) another assistant's or a shared deck
-        // needs the user's approval, deck by deck.
-        let source_deck = from
+        // Writing to another assistant's or a shared deck needs the user's
+        // approval. A move touches two decks with different stakes: the card
+        // lands in `to` (asked as a write) and leaves `from` (asked as a
+        // delete); one deck holding both ends is asked once, as a write.
+        // Both ends were checked above to lie under a mounted deck.
+        let to_deck = cards
+            .deck_for(public)
+            .map(|d| d.meta.id)
+            .ok_or_else(|| no_card_err(public, &[]))?;
+        let from_ref = from
             .filter(|src| *src != public)
-            .and_then(|src| cards.deck_for(src))
-            .map(|d| d.meta.id);
-        let target_deck = cards.deck_for(public).map(|d| d.meta.id);
-        let mut touched: Vec<String> = target_deck.into_iter().chain(source_deck).collect();
-        touched.dedup();
-        for deck in touched {
-            let request = serde_json::json!({
-                "kind": "card_write",
+            .and_then(|src| Some((cards.deck_for(src)?.meta.id, src)));
+        let card_ref = |deck: &str, path: &str| json!({ "deck": deck_name(self.decks(), deck), "deck_id": deck, "path": path });
+        // What the user approves is the card as it will be stored, diffed
+        // against the view it starts from (a move's source, else the card it
+        // overwrites); a new card has no old side and shows whole.
+        // Diffed only when someone will look at it.
+        let after = card::view_of(&new_card);
+        let session = cx.session.to_string();
+        let diff = match source.as_ref().or(existing.as_ref()) {
+            Some(old) if !allowed(self.decks(), &state, &session, Action::Write, &to_deck) => {
+                Some(patch::update(card::view_of(old), after.clone()).await)
+            }
+            _ => None,
+        };
+        let request = json!({
+            "kind": "card_write",
+            "from": deck_name(self.decks(), &state.assistant),
+            "from_id": state.assistant,
+            "deck": deck_name(self.decks(), &to_deck),
+            "deck_id": to_deck,
+            "path": public,
+            "move_from": from_ref.as_ref().map(|(deck, src)| card_ref(deck, src)),
+            "patch": diff,
+            "content": after,
+        });
+        if !approve(self.decks(), cx, Action::Write, &to_deck, request)
+            .await
+            .map_err(|e| ToolError::model(format!("write: {e}")))?
+        {
+            return Err(ToolError::model(format!(
+                "the user declined this write to deck `{}`",
+                deck_name(self.decks(), &to_deck)
+            )));
+        }
+        if let Some((from_deck, src)) = &from_ref
+            && *from_deck != to_deck
+            && let Some(source) = &source
+        {
+            let request = json!({
+                "kind": "card_delete",
                 "from": deck_name(self.decks(), &state.assistant),
                 "from_id": state.assistant,
-                "deck": deck_name(self.decks(), &deck),
-                "deck_id": deck,
-                "path": public,
-                "move_from": from.filter(|src| *src != public),
-                "content": view_text,
+                "deck": deck_name(self.decks(), from_deck),
+                "deck_id": from_deck,
+                "path": src,
+                "moved_to": card_ref(&to_deck, public),
+                "content": card::view_of(source),
             });
-            if !approve(self.decks(), cx, Action::Write, &deck, request)
+            if !approve(self.decks(), cx, Action::Write, from_deck, request)
                 .await
-                .map_err(|e| ToolError::model(format!("write: {e}")))?
+                .map_err(|e| ToolError::model(format!("move: {e}")))?
             {
                 return Err(ToolError::model(format!(
-                    "the user declined this write to deck `{}`",
-                    deck_name(self.decks(), &deck)
+                    "the user declined moving `{}` out of deck `{}`",
+                    rumu_cards::card_uri(src),
+                    deck_name(self.decks(), from_deck)
                 )));
             }
         }
