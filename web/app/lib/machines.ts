@@ -20,7 +20,7 @@ import { state } from './state/state'
 import type { Assistant, Project, SessionId, SessionInfo } from './types'
 
 /** The ws protocol this page speaks (`rumu_core::PROTOCOL`). */
-export const PROTOCOL = 1
+export const PROTOCOL = 2
 
 /** `''`: the machine serving the page. */
 export type MachineName = string

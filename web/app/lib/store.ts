@@ -149,11 +149,10 @@ export {
   viewAssistant,
 } from './state/sessions'
 
-export { deleteWorkspace, refreshWorkspaces, saveWorkspace } from './state/workspaces'
-
 export {
   chooseLandingAssistant,
   chooseLandingProject,
+  clearPendingPromote,
   createProject,
   deleteProject,
   folderProjectName,
@@ -161,7 +160,10 @@ export {
   landingAssistant,
   landingProject,
   moveSession,
+  pendingPromote,
   refreshProjects,
+  resetLandingPicks,
+  startPromoteSession,
   updateProject,
 } from './state/projects'
 

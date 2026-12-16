@@ -7,7 +7,7 @@
 import { computed, ref } from 'vue'
 import { t } from '../../i18n'
 import { assistantTone } from '../../lib/assistantFace'
-import { chooseLandingAssistant, goHome } from '../../lib/store'
+import { startSessionIn } from '../../lib/store'
 import type { Assistant } from '../../lib/types'
 import AssistantAvatar from '../brand/AssistantAvatar.vue'
 import Icon from '../ui/Icon.vue'
@@ -39,8 +39,7 @@ const carries = computed(() => {
 })
 
 function start(): void {
-  chooseLandingAssistant(props.assistant.id)
-  goHome()
+  startSessionIn(null, props.assistant.id)
 }
 </script>
 

@@ -1,15 +1,16 @@
 // Project decks and the landing picks a new session starts with. A project is
-// a deck (`project: true`) plus an ordered list of mounted workspaces (the
-// first is its default). Sessions run as one assistant in at most one
-// project; moving one is a branch marker (`session.move`).
+// a deck (`project: true`) plus an ordered list of inline workspaces (the
+// first is its default). Sessions start unassigned with the default assistant
+// unless explicitly started inside a project; moving one is a branch marker
+// (`session.move`).
 
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { t } from '../../i18n'
 import { rumu } from '../api'
 import { DECK_NAME_MAX } from '../deckName'
-import type { DeckIcon, Project, SessionId } from '../types'
+import { openPage } from '../router'
+import type { DeckIcon, Project, SessionId, Workspace } from '../types'
 import { isUnseen } from './derived'
-import { prefs } from './prefs'
 import { state } from './state'
 import { toast } from './ui'
 
@@ -19,13 +20,21 @@ export async function refreshProjects(): Promise<Project[]> {
   return state.projects
 }
 
+/** One inline workspace entry sent to `project.create` / `project.update`. */
+export type WorkspaceInput = {
+  name?: string
+  root: string
+  ssh?: string
+  read_only?: boolean
+}
+
 /** What a project's form sets: its name, seal (an empty one clears it),
- *  privacy, ordered workspaces, and the MCP servers and skills its sessions
- *  use besides their assistant's. */
+ *  privacy, ordered inline workspaces, and the MCP servers and skills its
+ *  sessions use besides their assistant's. */
 export type ProjectChanges = {
   name?: string
   icon?: DeckIcon
-  workspaces?: string[]
+  workspaces?: WorkspaceInput[]
   private?: boolean
   mcp?: Record<string, string[]>
   skills?: string[]
@@ -44,22 +53,31 @@ export async function updateProject(id: string, changes: ProjectChanges): Promis
   return res.project
 }
 
-/** Delete a project deck; its workspace list goes with it. */
+/** Delete a project deck; its inline workspaces go with it. */
 export async function deleteProject(id: string): Promise<void> {
   await rumu.request('library.deck_delete', { id })
   await refreshProjects()
 }
 
-/** Move a session into a project, or out of its project (`null`). The
- *  session's new project also arrives as a `session.updated` push. */
-export async function moveSession(session: SessionId, project: string | null): Promise<void> {
+/** Move a session into a project, or out of its project (`null`). When
+ *  `declineAuto` is set alongside `null`, the branch records `project.declined`
+ *  so automatic project attachment stays off on it. */
+export async function moveSession(
+  session: SessionId,
+  project: string | null,
+  declineAuto = false,
+): Promise<void> {
   const entry = state.sessions.find((s) => s.id === session)
   const before = entry?.project
   // The move's own markers are nothing new to the user who made it.
   const seen = !!entry && !isUnseen(entry)
   setSessionProject(session, project)
   try {
-    await rumu.request('session.move', { session, project })
+    await rumu.request('session.move', {
+      session,
+      project,
+      ...(declineAuto ? { decline_auto: true } : {}),
+    })
     if (seen) await rumu.request('session.seen', { session })
   } catch (err) {
     setSessionProject(session, before ?? null)
@@ -74,39 +92,69 @@ function setSessionProject(session: SessionId, project: string | null): void {
   else delete entry.project
 }
 
-// ---- landing picks ----
+// ---- promote session to project ----
+
+export interface PromoteDraft {
+  session: SessionId
+  name: string
+  workspaces: Workspace[]
+}
+
+/** Pending promotion draft opened from an unassigned session's header; once
+ *  created, `ProjectForm` moves `session` into the new project and clears this. */
+export const pendingPromote = ref<PromoteDraft | null>(null)
+
+export function startPromoteSession(session: SessionId, title: string, adHoc?: Workspace | null): void {
+  const workspaces: Workspace[] = adHoc
+    ? [
+        {
+          ...adHoc,
+          name: folderWorkspaceName(adHoc.root, []),
+        },
+      ]
+    : []
+  const rawName = adHoc ? folderProjectName(adHoc.root) : sanitizeProjectName(title)
+  pendingPromote.value = { session, name: rawName, workspaces }
+  openPage('projects', null, true)
+}
+
+export function clearPendingPromote(): void {
+  pendingPromote.value = null
+}
+
+// ---- landing picks (ephemeral: default is unassigned + default assistant) ----
+
+const pickedProject = ref<string | null>(null)
+const pickedAssistant = ref<string | null>(null)
 
 function defaultAssistantId(): string {
   return state.assistants.find((a) => a.default)?.id ?? ''
 }
 
-/** The project a new session starts in (`null`: none): the last one in view. */
+/** The project a new session starts in (`null`: unassigned by default). */
 export const landingProject = computed<string | null>(() => {
-  const wanted = prefs.lastProject
+  const wanted = pickedProject.value
   return wanted && state.projects.some((p) => p.id === wanted) ? wanted : null
 })
 
-/** The assistant a new session runs as: the last one used in that project,
- *  else the default assistant. */
+/** The assistant a new session runs as: explicitly picked, else the default assistant. */
 export const landingAssistant = computed<string>(() => {
-  const wanted = prefs.assistantByProject[landingProject.value ?? ''] ?? defaultAssistantId()
+  const wanted = pickedAssistant.value ?? defaultAssistantId()
   return state.assistants.some((a) => a.id === wanted) ? wanted : defaultAssistantId()
 })
 
-/** The project a new session starts in from now on: picked on the landing
- *  page, or the one of the session opened last. */
 export function chooseLandingProject(project: string | null): void {
-  prefs.lastProject = project
+  pickedProject.value = project
 }
 
-export function chooseLandingAssistant(assistant: string): void {
-  prefs.assistantByProject[landingProject.value ?? ''] = assistant
+export function chooseLandingAssistant(assistant: string | null): void {
+  pickedAssistant.value = assistant || null
 }
 
-/** A session was created with these picks: the next one starts the same way. */
-export function rememberSessionPicks(project: string | null, assistant: string): void {
-  prefs.lastProject = project
-  if (assistant) prefs.assistantByProject[project ?? ''] = assistant
+/** Reset landing picks back to zero-friction defaults (unassigned + default assistant). */
+export function resetLandingPicks(): void {
+  pickedProject.value = null
+  pickedAssistant.value = null
 }
 
 // ---- names from folders ----
@@ -133,15 +181,17 @@ export function folderWorkspaceName(path: string, taken: string[]): string {
   return unique(WORKSPACE_NAME.test(name) ? name : 'ws', (n) => taken.includes(n))
 }
 
-/** The project name a folder suggests: its base name, not taken by a known
- *  project or assistant. */
-export function folderProjectName(path: string): string {
-  const base = folderBase(path)
-    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
-    .trim()
-  const name = Array.from(base).slice(0, DECK_NAME_MAX).join('') || 'project'
+function sanitizeProjectName(raw: string): string {
+  const clean = raw.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim()
+  const name = Array.from(clean).slice(0, DECK_NAME_MAX).join('') || 'project'
   const taken = (n: string) =>
     state.projects.some((p) => p.name.toLowerCase() === n.toLowerCase()) ||
     state.assistants.some((a) => a.name.toLowerCase() === n.toLowerCase())
   return unique(name, taken)
+}
+
+/** The project name a folder suggests: its base name, not taken by a known
+ *  project or assistant. */
+export function folderProjectName(path: string): string {
+  return sanitizeProjectName(folderBase(path))
 }

@@ -24,7 +24,6 @@ import type {
   LibraryCard,
   LlmDeltaPush,
   Project,
-  Workspace,
 } from '../types'
 
 /** One open card window. Windows stack: a body link opens a new one over the
@@ -136,8 +135,6 @@ const initial = {
   cardsRev: 0,
   /** The project decks (`project.list`, kept live by `workspaces.updated`). */
   projects: [] as Project[],
-  /** The workspace registry (`workspace.list`, kept live by `workspaces.updated`). */
-  workspaces: [] as Workspace[],
   /** Questions tool calls are waiting on, oldest first. */
   decisions: [] as PendingDecision[],
 

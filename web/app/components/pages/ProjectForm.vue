@@ -1,28 +1,28 @@
 <script setup lang="ts">
 // A project on the projects page (`/projects/<id>`, `?new` for a new one): its
-// seal and name, its charter, its mounted workspaces (add a registered one or a
-// folder, reorder — the first is the default — remove), the MCP servers and
-// skills its sessions use besides their assistant's, and deleting it. A
-// folder added here is registered only when the form is submitted.
+// seal and name, its charter, its inline workspaces (add a local folder or a
+// remote ssh directory, reorder — the first is the default — toggle read-only,
+// remove), the MCP servers and skills its sessions use besides their
+// assistant's, and deleting it.
 import { computed, reactive, ref, watch } from 'vue'
 import { t } from '../../i18n'
 import { trackItemDirty } from '../../lib/layout'
-import { replacePage } from '../../lib/router'
+import { closePage, replacePage } from '../../lib/router'
 import { refreshSettings } from '../../lib/state/models'
 import {
-  chooseLandingProject,
+  clearPendingPromote,
   connected,
   createProject,
   deleteProject,
   folderProjectName,
   folderWorkspaceName,
+  moveSession,
   openCardWindow,
-  saveWorkspace,
+  pendingPromote,
   state,
   updateProject,
 } from '../../lib/store'
 import { PROJECT_TONES, projectTone, toneColor } from '../../lib/projectIcon'
-import type { Workspace } from '../../lib/types'
 import FolderPicker from '../FolderPicker.vue'
 import ProjectSeal from '../brand/ProjectSeal.vue'
 import CapabilityFields from '../settings/CapabilityFields.vue'
@@ -30,14 +30,18 @@ import FormFooter from '../ui/FormFooter.vue'
 import Icon from '../ui/Icon.vue'
 import Popover from '../ui/Popover.vue'
 
-/** `folders`: the workspaces to register on submit, name → root. `glyph`
- *  and `tone` are the seal's, blank for the defaults. */
+interface WsRow {
+  name: string
+  root: string
+  ssh: string
+  read_only: boolean
+}
+
 const form = reactive<{
   name: string
   glyph: string
   tone: string
-  workspaces: string[]
-  folders: Record<string, string>
+  workspaces: WsRow[]
   private: boolean
   mcp: Record<string, string[]>
   skills: string[]
@@ -46,7 +50,6 @@ const form = reactive<{
   glyph: '',
   tone: '',
   workspaces: [],
-  folders: {},
   private: false,
   mcp: {},
   skills: [],
@@ -56,8 +59,9 @@ const busy = ref(false)
 const error = ref('')
 const pendingDelete = ref(false)
 const picker = ref<InstanceType<typeof FolderPicker> | null>(null)
-/** The folder picker is open, to add a folder as a workspace. */
-const addingFolder = ref(false)
+/** Which add-workspace inline panel is open, if any. */
+const adding = ref<'folder' | 'ssh' | null>(null)
+const sshDraft = reactive({ name: '', ssh: '', root: '', read_only: false })
 
 const creating = computed(() => !!state.page?.fresh)
 /** The project open on the page (none for a new one, or a stale id). */
@@ -76,76 +80,77 @@ const seal = computed(() => ({
   icon: { glyph: form.glyph.trim() || undefined, tone: form.tone || undefined },
 }))
 
-/** The registered workspaces not in the project yet. */
-const available = computed(() => state.workspaces.filter((w) => !form.workspaces.includes(w.name)))
-
-function where(w: Workspace): string {
+function where(w: WsRow): string {
   return w.ssh ? `${w.ssh}:${w.root}` : w.root
 }
 
-function location(name: string): string {
-  const w = state.workspaces.find((x) => x.name === name)
-  return w ? where(w) : (form.folders[name] ?? '')
-}
-
-/** Load the form from the open project (a blank one when adding). */
+/** Load the form from the open project (or a pending promotion draft when adding). */
 function reset(): void {
   error.value = ''
   pendingDelete.value = false
-  addingFolder.value = false
+  adding.value = null
   const p = project.value
-  form.name = p?.name ?? ''
+  const promote = creating.value ? pendingPromote.value : null
+  form.name = p?.name ?? promote?.name ?? ''
   form.glyph = p?.icon?.glyph ?? ''
   form.tone = p
     ? (p.icon?.tone ?? '')
     : PROJECT_TONES[Math.floor(Math.random() * (PROJECT_TONES.length - 1))]!
-  form.workspaces = [...(p?.workspaces ?? [])]
-  form.folders = {}
+  const sourceWs = p?.workspaces ?? promote?.workspaces ?? []
+  form.workspaces = sourceWs.map((w) => ({
+    name: w.name,
+    root: w.root,
+    ssh: w.ssh ?? '',
+    read_only: w.read_only,
+  }))
   form.private = p?.private ?? false
   form.mcp = Object.fromEntries(Object.entries(p?.mcp ?? {}).map(([k, v]) => [k, [...v]]))
   form.skills = [...(p?.skills ?? [])]
   pristine.value = JSON.stringify(form)
 }
 
-function add(name: string): void {
-  if (!form.workspaces.includes(name)) form.workspaces.push(name)
-}
-
-/** Add a registered workspace; a new project with no name yet takes its. */
-function addExisting(name: string, close: () => void): void {
-  add(name)
-  if (creating.value && !form.name) form.name = folderProjectName(name)
-  close()
-}
-
-/** Add the picked folder as a workspace named after it; a new project with
- *  no name yet takes the folder's. */
+/** Add the picked local folder; a new project with no name yet takes the folder's. */
 function addFolder(): void {
   const root = picker.value?.path
   if (!root) return
-  const existing = state.workspaces.find((w) => !w.ssh && w.root === root)
-  if (existing) add(existing.name)
-  else {
-    const taken = [...state.workspaces.map((w) => w.name), ...Object.keys(form.folders)]
+  if (!form.workspaces.some((w) => !w.ssh && w.root === root)) {
+    const taken = form.workspaces.map((w) => w.name)
     const name = folderWorkspaceName(root, taken)
-    form.folders[name] = root
-    form.workspaces.push(name)
+    form.workspaces.push({ name, root, ssh: '', read_only: false })
   }
   if (creating.value && !form.name) form.name = folderProjectName(root)
-  addingFolder.value = false
+  adding.value = null
+}
+
+function openSsh(): void {
+  sshDraft.name = ''
+  sshDraft.ssh = ''
+  sshDraft.root = ''
+  sshDraft.read_only = false
+  adding.value = 'ssh'
+}
+
+function addSsh(): void {
+  const root = sshDraft.root.trim()
+  const ssh = sshDraft.ssh.trim()
+  if (!root || !ssh) return
+  const taken = form.workspaces.map((w) => w.name)
+  const name = sshDraft.name.trim() || folderWorkspaceName(root, taken)
+  form.workspaces.push({ name, root, ssh, read_only: sshDraft.read_only })
+  if (creating.value && !form.name) form.name = folderProjectName(root)
+  adding.value = null
 }
 
 function removeAt(index: number): void {
-  const [name] = form.workspaces.splice(index, 1)
-  if (name) delete form.folders[name]
+  form.workspaces.splice(index, 1)
 }
 
 /** Move one step; the first is the default. */
 function move(index: number, delta: number): void {
   const to = index + delta
   if (to < 0 || to >= form.workspaces.length) return
-  const [name] = form.workspaces.splice(index, 1)
-  form.workspaces.splice(to, 0, name!)
+  const [item] = form.workspaces.splice(index, 1)
+  form.workspaces.splice(to, 0, item!)
 }
 
 function charter(): void {
@@ -157,13 +162,16 @@ async function save(): Promise<void> {
   busy.value = true
   error.value = ''
   try {
-    for (const [name, root] of Object.entries(form.folders))
-      await saveWorkspace({ name, root, read_only: false })
-    form.folders = {}
     const icon = { glyph: form.glyph.trim() || undefined, tone: form.tone || undefined }
+    const workspaces = form.workspaces.map((w) => ({
+      name: w.name.trim() || undefined,
+      root: w.root.trim(),
+      ssh: w.ssh.trim() || undefined,
+      read_only: w.read_only,
+    }))
     const changes = {
       name: form.name.trim(),
-      workspaces: form.workspaces,
+      workspaces,
       icon,
       private: form.private,
       mcp: form.mcp,
@@ -174,9 +182,15 @@ async function save(): Promise<void> {
       await updateProject(p.id, changes)
       reset()
     } else {
+      const promote = pendingPromote.value
       const created = await createProject(changes)
-      chooseLandingProject(created.id)
-      replacePage(created.id)
+      if (promote) {
+        clearPendingPromote()
+        await moveSession(promote.session, created.id)
+        closePage()
+      } else {
+        replacePage(created.id)
+      }
     }
   } catch (err) {
     error.value = `${t(creating.value ? 'projects.createError' : 'projects.saveError')}: ${(err as Error).message}`
@@ -200,8 +214,10 @@ async function remove(): Promise<void> {
   }
 }
 
-// The form follows the open project, once the list names it.
-watch([creating, () => project.value?.id], reset, { immediate: true })
+// The form follows the open project (or a fresh promotion draft).
+watch([creating, () => project.value?.id, () => pendingPromote.value?.session], reset, {
+  immediate: true,
+})
 // The servers and skills to choose from; a page booted from its address
 // mounts before the socket is up.
 watch(connected, (up) => up && void refreshSettings(), { immediate: true })
@@ -305,10 +321,10 @@ watch(connected, (up) => up && void refreshSettings(), { immediate: true })
       <div class="flex flex-col gap-1.5">
         <span class="field-label">{{ t('projects.workspaces') }}</span>
 
-        <div class="flex flex-col gap-0.5">
+        <div class="flex flex-col gap-1">
           <div
-            v-for="(name, i) in form.workspaces"
-            :key="name"
+            v-for="(w, i) in form.workspaces"
+            :key="`${w.ssh}:${w.root}:${i}`"
             class="group flex items-center gap-2 rounded-control border border-line-soft px-2.5 py-1.5"
           >
             <span
@@ -316,8 +332,21 @@ watch(connected, (up) => up && void refreshSettings(), { immediate: true })
               class="flex-none rounded-xs bg-surface-2 px-1 text-micro font-semibold text-ink-3"
               >{{ t('projects.default') }}</span
             >
-            <span class="flex-none font-card text-secondary">{{ name }}</span>
-            <span class="min-w-0 flex-1 truncate text-micro text-ink-3">{{ location(name) }}</span>
+            <input
+              v-model.trim="w.name"
+              type="text"
+              class="w-24 flex-none !border-transparent !bg-transparent !px-1 !py-0.5 font-card text-secondary focus:!border-line focus:!bg-surface"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <span class="min-w-0 flex-1 truncate font-card text-micro text-ink-3">{{ where(w) }}</span>
+            <label
+              class="flex flex-none items-center gap-1 text-micro text-ink-3"
+              :title="t('workspaces.readOnly')"
+            >
+              <input v-model="w.read_only" type="checkbox" />
+              {{ t('projects.readOnlyShort') }}
+            </label>
             <button
               type="button"
               class="icon-btn size-6 flex-none text-ink-3 disabled:opacity-30"
@@ -353,10 +382,10 @@ watch(connected, (up) => up && void refreshSettings(), { immediate: true })
           </p>
         </div>
 
-        <div v-if="addingFolder" class="flex flex-col gap-2">
+        <div v-if="adding === 'folder'" class="flex flex-col gap-2">
           <FolderPicker ref="picker" start="~" class="max-h-64" />
           <div class="flex justify-end gap-2">
-            <button type="button" class="btn" @click="addingFolder = false">
+            <button type="button" class="btn" @click="adding = null">
               {{ t('common.cancel') }}
             </button>
             <button type="button" class="btn btn-primary" :disabled="!picker?.path" @click="addFolder">
@@ -364,45 +393,63 @@ watch(connected, (up) => up && void refreshSettings(), { immediate: true })
             </button>
           </div>
         </div>
+        <div
+          v-else-if="adding === 'ssh'"
+          class="flex flex-col gap-2.5 rounded-control border border-line-soft p-3"
+        >
+          <div class="grid grid-cols-2 gap-2">
+            <input
+              v-model.trim="sshDraft.ssh"
+              type="text"
+              :placeholder="t('projects.sshHostPlaceholder')"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <input
+              v-model.trim="sshDraft.name"
+              type="text"
+              :placeholder="t('projects.workspaceNamePlaceholder')"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </div>
+          <input
+            v-model.trim="sshDraft.root"
+            type="text"
+            class="font-card"
+            :placeholder="t('projects.sshRootPlaceholder')"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <div class="flex items-center justify-between gap-2">
+            <label class="flex items-center gap-1.5 text-meta text-ink-2">
+              <input v-model="sshDraft.read_only" type="checkbox" />
+              {{ t('workspaces.readOnly') }}
+            </label>
+            <div class="flex gap-2">
+              <button type="button" class="btn" @click="adding = null">
+                {{ t('common.cancel') }}
+              </button>
+              <button
+                type="button"
+                class="btn btn-primary"
+                :disabled="!sshDraft.ssh.trim() || !sshDraft.root.trim()"
+                @click="addSsh"
+              >
+                {{ t('projects.addFolderConfirm') }}
+              </button>
+            </div>
+          </div>
+        </div>
         <div v-else class="flex items-center gap-2">
-          <button type="button" class="btn flex-none" @click="addingFolder = true">
+          <button type="button" class="btn flex-none" @click="adding = 'folder'">
             <Icon name="plus" :size="13" />
             {{ t('projects.addFolder') }}
           </button>
-          <Popover
-            v-if="available.length"
-            role="menu"
-            :label="t('projects.addWorkspace')"
-            placement="bottom-start"
-          >
-            <template #trigger="{ open, toggle }">
-              <button
-                type="button"
-                class="-mr-1.5 ml-auto flex items-center gap-1 rounded-control px-1.5 py-0.5 text-meta font-semibold text-ink-3 transition-colors duration-150 hover:bg-surface-2 hover:text-ink"
-                aria-haspopup="menu"
-                :aria-expanded="open"
-                @click="toggle"
-              >
-                {{ t('projects.addWorkspace') }}
-                <Icon name="down" :size="12" />
-              </button>
-            </template>
-            <template #default="{ close }">
-              <div class="-m-1.5">
-                <button
-                  v-for="w in available"
-                  :key="w.name"
-                  type="button"
-                  role="menuitem"
-                  class="menu-item"
-                  @click="addExisting(w.name, close)"
-                >
-                  <span class="flex-none font-card text-secondary text-ink-2">{{ w.name }}</span>
-                  <span class="min-w-0 flex-1 truncate text-micro text-ink-3">{{ where(w) }}</span>
-                </button>
-              </div>
-            </template>
-          </Popover>
+          <button type="button" class="btn flex-none" @click="openSsh">
+            <Icon name="plus" :size="13" />
+            {{ t('projects.addSsh') }}
+          </button>
         </div>
       </div>
 

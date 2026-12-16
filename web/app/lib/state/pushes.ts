@@ -79,13 +79,13 @@ function stateChanged(node: Node): boolean {
     tag === 'workspace.set' ||
     tag === 'model.use' ||
     tag === 'card.mount' ||
-    tag === 'card.unmount'
+    tag === 'card.unmount' ||
+    tag === 'project.declined'
   )
 }
 
-/** `workspaces.updated`: the registry or a project's workspace list changed. */
-function onWorkspacesUpdated(p: { workspaces: Workspace[]; projects: Record<string, string[]> }): void {
-  state.workspaces = p.workspaces
+/** `workspaces.updated`: a project's inline workspaces changed. */
+function onWorkspacesUpdated(_p: { projects: Record<string, Workspace[]> }): void {
   void refreshProjects().catch(() => {})
   if (state.mainBranch) void loadPath(state.mainBranch)
 }
@@ -359,7 +359,7 @@ export function startApp(): void {
   rumu.onPush('settings.updated', (p) => onSettingsUpdated(p as unknown as { settings: SettingsInfo }))
   rumu.onPush('decks.updated', onDecksUpdated)
   rumu.onPush('workspaces.updated', (p) =>
-    onWorkspacesUpdated(p as unknown as { workspaces: Workspace[]; projects: Record<string, string[]> }),
+    onWorkspacesUpdated(p as unknown as { projects: Record<string, Workspace[]> }),
   )
 
   // Updates that landed while the tab was hidden are seen once it shows.

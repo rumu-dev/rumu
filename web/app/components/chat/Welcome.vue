@@ -14,6 +14,7 @@ import Popover from '../ui/Popover.vue'
 import AssistantMenu from './AssistantMenu.vue'
 
 const assistant = computed(() => state.assistants.find((a) => a.id === landingAssistant.value) ?? null)
+const multipleAssistants = computed(() => state.assistants.length > 1)
 /** The pointer is on the assistant: its cat turns to face it. */
 const near = ref(false)
 
@@ -33,7 +34,7 @@ function pick(id: string, close: () => void): void {
       class="mt-4 flex flex-wrap items-center justify-center gap-x-1.5 gap-y-1 text-center text-display font-bold text-ink"
     >
       <template #assistant>
-        <Popover :label="t('chat.newSession.assistant')" placement="bottom">
+        <Popover v-if="multipleAssistants" :label="t('chat.newSession.assistant')" placement="bottom">
           <template #trigger="{ open, toggle }">
             <button
               type="button"
@@ -60,6 +61,16 @@ function pick(id: string, close: () => void): void {
             <AssistantMenu :current="landingAssistant" @pick="pick($event, close)" @close="close" />
           </template>
         </Popover>
+        <span v-else class="inline-flex min-w-0 items-center gap-2 p-1">
+          <AssistantAvatar
+            v-if="assistant"
+            :key="assistant.id"
+            :id="assistant.id"
+            :cat="assistantCat(assistant)"
+            :size="32"
+          />
+          <span class="truncate">{{ assistant?.name ?? t('chat.newSession.pickAssistant') }}</span>
+        </span>
       </template>
     </i18n-t>
   </div>

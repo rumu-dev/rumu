@@ -35,9 +35,10 @@ An assistant works in any project.
 
 ## Workspaces
 
-- A **workspace** is a named directory, local or on an ssh host, in the
-  registry (`RUMU_HOME/workspaces.yaml`, written only by rumu). Files are
-  addressed as `<name>:<path>`, and `@rumu` holds rumu's own data.
+- A **workspace** is a named directory, local or on an ssh host, defined inline
+  on the project that mounts it. Files are addressed as `<name>:<path>` (or as
+  plain relative / local-absolute paths in the default workspace), and `@rumu`
+  holds rumu's own data.
 - `@scratch` is the session's own directory at
   `RUMU_HOME/scratch/<session id>`, created on first use and removed with the
   session. Its branches and sub-agents share it. It is local only, never
@@ -45,23 +46,29 @@ An assistant works in any project.
   addressable, even when an `agent`'s `workspaces` narrows a sub-agent.
   `bash` on this machine gets its directory as `$RUMU_SCRATCH_DIR`, whichever
   workspace it runs in.
-- Every registered workspace is addressable from every session. Attaching
-  was never a sandbox (`bash` in a local workspace reaches the whole
-  machine), so sessions keep no list of attached workspaces. An `agent`'s
-  `workspaces` still narrows what a sub-agent may address.
-- A project **mounts** workspaces: an ordered list of names, the first being
-  the project's default. A workspace may be mounted in several projects (a
-  read-only upstream checkout, say).
-- The lists are local to this machine, in `RUMU_HOME/projects.yaml`
-  (`<deck id>: [<name>, …]`, written only by rumu) beside the registry, so
-  they are never committed. A collaborator who clones the deck mounts their
-  own directories. Names that leave the registry drop out, and deleting the
-  deck drops its list.
+- A project owns an ordered list of inline workspaces in
+  `RUMU_HOME/projects.yaml`
+  (`<deck id>: [{ name, root, ssh?, read_only? }, …]`, written only by rumu),
+  so workspace paths are never committed to `deck.yaml`. Names are unique
+  within a project, not globally. Legacy homes with `workspaces.yaml` migrate
+  automatically into inline `projects.yaml` on load.
+- Outside a project (or alongside one), a branch can switch to any local or
+  ssh directory as an ad-hoc working directory (`cwd`) via `workspace.cd`
+  without creating a project; it lives only in the branch's `workspace.use`
+  marker.
 - The default workspace of a path is the last `workspace.use` marker, else
   the first of its project's workspaces it may address, else `@scratch`.
-  Entering, switching or leaving the project drops the `workspace.use` before
-  it, so the new project's first workspace (or `@scratch`) is the default;
-  the result or note of the move says so when the default changes.
+  Entering, switching or leaving the project drops the `workspace.use` (and
+  any ad-hoc `cwd`) before it, so the new project's first workspace (or
+  `@scratch`) is the default; the result or note of the move says so when the
+  default changes.
+- Dynamic project entry: an unassigned session automatically enters a unique
+  non-private project when a prompt mentions a path under its workspaces, when
+  `workspace.cd` targets one, or when the model invokes `deck.mount` with
+  `project: true` (no approval needed from an unassigned session). Such mounts
+  are marked `auto: true`; the web header offers a one-click undo that leaves
+  the project and records `project.declined`, disabling further automatic
+  attachment on that branch. Private projects never auto-enter.
 
 ## Sessions in a project
 

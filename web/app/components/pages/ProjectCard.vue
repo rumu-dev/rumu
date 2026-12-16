@@ -33,7 +33,7 @@ const mesh = computed(() => {
 /** Its workspaces, unless the one it mounts is just its own name again. */
 const workspaces = computed(() => {
   const ws = props.project.workspaces
-  return ws.length === 1 && ws[0] === props.project.name ? [] : ws
+  return ws.length === 1 && ws[0]!.name === props.project.name ? [] : ws
 })
 
 /** When a session in it last moved, as a relative time. */
@@ -59,9 +59,9 @@ const lastActive = computed(() => {
       <span v-if="workspaces.length || !project.workspaces.length" class="flex min-w-0 flex-wrap gap-1">
         <span
           v-for="w in workspaces"
-          :key="w"
+          :key="w.name"
           class="max-w-full truncate rounded-xs bg-surface-2 px-1.5 font-card text-micro text-ink-2"
-          >{{ w }}</span
+          >{{ w.name }}</span
         >
         <span v-if="!project.workspaces.length" class="text-micro text-ink-3">{{
           t('projects.noWorkspaces')

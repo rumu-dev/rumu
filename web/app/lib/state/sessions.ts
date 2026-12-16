@@ -19,13 +19,12 @@ import type {
   SessionInfo,
   TaskId,
   TaskInfo,
-  Workspace,
 } from '../types'
 import type { ModelUse } from '../generated/ModelUse'
 import type { FileRef } from '../generated/FileRef'
 import type { RevertFile } from '../generated/RevertFile'
 import type { RevertPlan } from '../generated/RevertPlan'
-import { activeDraft, dropDraft, landingWritten, pruneDrafts, storedAttachment } from './drafts'
+import { activeDraft, dropDraft, pruneDrafts, storedAttachment } from './drafts'
 import { allSessions, locate, machines, multiMachine, switchMachine } from '../machines'
 import { typedText } from '../attachments'
 import { currentPick, models } from './models'
@@ -42,7 +41,7 @@ import {
   chooseLandingProject,
   landingAssistant,
   landingProject,
-  rememberSessionPicks,
+  resetLandingPicks,
 } from './projects'
 
 /** The id of the default assistant ('' before the roster has loaded). */
@@ -52,14 +51,12 @@ export function defaultAssistant(): string {
 
 export async function refreshLists(): Promise<void> {
   try {
-    const [sessions, assistants, decisions, workspaces, projects] = await Promise.all([
+    const [sessions, assistants, decisions, projects] = await Promise.all([
       rumu.request<SessionInfo[]>('session.list'),
       rumu.request<Assistant[]>('assistant.list'),
       rumu.request<PendingDecision[]>('decision.list'),
-      rumu.request<Workspace[]>('workspace.list'),
       rumu.request<Project[]>('project.list'),
     ])
-    state.workspaces = workspaces
     state.projects = projects
     state.sessions = sessions
     // Drafts and tabs of other machines' sessions are kept: those lists
@@ -193,8 +190,6 @@ export async function openSession(
     replaceTree(tree)
     state.mainBranch = tree.session.main_branch
     if (tree.state) state.pathState = tree.state
-    // A new session already written keeps the project it was written for.
-    if (!landingWritten.value) chooseLandingProject(tree.session.project ?? null)
     const history = opts.history ?? 'push'
     if (history !== 'none') {
       state.page = null
@@ -294,11 +289,16 @@ export { keepTab }
 /** Back to the landing page by intent (the wordmark was clicked), keeping the
  * history entry so Back returns to the session that was open. The composer is
  * where the user wants to be next, so it takes focus. */
-export function goHome(): void {
+function openLanding(): void {
   closeSession()
   state.page = null
   commitRoute('push')
   requestComposerFocus()
+}
+
+export function goHome(): void {
+  resetLandingPicks()
+  openLanding()
 }
 
 /** Show the open session another way; Back returns to the previous view. */
@@ -417,7 +417,7 @@ export async function newSession(): Promise<boolean> {
       assistant,
       project,
     })
-    rememberSessionPicks(project, assistant ?? '')
+    resetLandingPicks()
     // The server may have pushed session.updated for it already.
     const i = state.sessions.findIndex((s) => s.id === res.session.id)
     if (i >= 0) state.sessions[i] = res.session
@@ -433,8 +433,8 @@ export async function newSession(): Promise<boolean> {
  *  `assistant`, when given). */
 export function startSessionIn(project: string | null, assistant?: string): void {
   chooseLandingProject(project)
-  if (assistant) chooseLandingAssistant(assistant)
-  goHome()
+  chooseLandingAssistant(assistant ?? null)
+  openLanding()
 }
 
 /**

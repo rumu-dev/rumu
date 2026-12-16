@@ -329,11 +329,17 @@ const ADDRESS = new RegExp(`^@(?:rumu|scratch):[^${ADDRESS_END}]*[^${ADDRESS_END
 /** Where the first workspace address starts (the tokenizer's `start`). */
 const ADDRESS_START = /@(?:rumu|scratch):/
 
-/** `proj:src/a.rs` (whole, in inline code) for a registered workspace
- *  `proj`: the names follow the URI-scheme rule, never a common scheme. */
+/** `proj:src/a.rs` (whole, in inline code) for a workspace visible on this
+ *  branch or mounted by a project: the names follow the URI-scheme rule,
+ *  never a common scheme. */
 function isWorkspacePath(text: string): boolean {
   const m = /^([a-z][a-z0-9.-]*):[^\s<>()[\]`"']+$/.exec(text)
-  return !!m && state.workspaces.some((w) => w.name === m[1])
+  if (!m) return false
+  const name = m[1]!
+  return (
+    !!state.pathState?.workspaces.some((w) => w.name === name) ||
+    state.projects.some((p) => p.workspaces.some((w) => w.name === name))
+  )
 }
 
 /** An address as a plain link, for the href pass in `renderMarkdown`. */

@@ -85,7 +85,10 @@
     "sendNowTitle": "Move running commands to the background and deliver this message now",
     "takeBack": "Take back to edit (↑)",
     "project": "Project",
-    "moveProject": "Move to another project"
+    "moveProject": "Move to another project",
+    "undoAutoProject": "Undo",
+    "undoAutoProjectTitle": "Leave this auto-attached project and keep this conversation unassigned",
+    "promoteToProject": "Turn into project…"
   },
   "message": {
     "more": "More",

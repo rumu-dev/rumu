@@ -111,12 +111,11 @@ function openAddress(abs: string): boolean {
       if (state.taskDetail !== id) openTaskDetail(id)
       return true
     }
-    case 'workspaces':
-      return go(
-        'workspaces',
-        segs[0] ?? null,
-        state.workspaces.some((w) => w.name === segs[0]),
-      )
+    case 'workspaces': {
+      const target = segs[0]
+      const owner = target ? state.projects.find((p) => p.workspaces.some((w) => w.name === target)) : null
+      return go('projects', owner?.id ?? null)
+    }
     // `/decks/<name>`: an assistant's or a project's page, or the deck in
     // the library.
     case 'decks': {
@@ -180,7 +179,10 @@ function openWorkspaceAddress(address: string): boolean {
     return true
   }
   const m = /^([^:]+):\/?$/.exec(address)
-  if (m) return state.workspaces.some((w) => w.name === m[1]) && go('workspaces', m[1]!)
+  if (m) {
+    const owner = state.projects.find((p) => p.workspaces.some((w) => w.name === m[1]))
+    return !!owner && go('projects', owner.id)
+  }
   const branch = state.mainBranch
   if (!branch) return false
   rumu.request<{ artifact: Artifact }>('fs.snapshot', { branch, path: address }).then(

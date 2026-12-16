@@ -11,10 +11,6 @@ const KEY = 'rumu.composer'
 
 interface Prefs {
   model: ModelUse | null
-  /** The project whose group was last in view (`null`: no project). */
-  lastProject: string | null
-  /** The assistant last used in each project (`''`: in none). */
-  assistantByProject: Record<string, string>
   /** Collapsed sidebar groups, by group key (a project or assistant id). */
   collapsedProjects: Record<string, boolean>
   /** What the sidebar lists: every session by project, or only those that
@@ -28,14 +24,20 @@ interface Prefs {
 function load(): Partial<Prefs> {
   try {
     const stored = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Prefs> & {
-      lastProjects?: string[]
+      lastProject?: unknown
+      lastProjects?: unknown
+      assistantByProject?: unknown
       sidebarGrouping?: unknown
       attentionFirst?: unknown
     }
-    // One short-lived version kept a list; its first is the project. The
-    // time view and the section on top are gone.
-    const { lastProjects, sidebarGrouping: _grouping, attentionFirst: _first, ...rest } = stored
-    if (rest.lastProject === undefined && lastProjects) rest.lastProject = lastProjects[0] ?? null
+    const {
+      lastProject: _lp,
+      lastProjects: _lps,
+      assistantByProject: _abp,
+      sidebarGrouping: _grouping,
+      attentionFirst: _first,
+      ...rest
+    } = stored
     return rest
   } catch {
     return {}
@@ -44,8 +46,6 @@ function load(): Partial<Prefs> {
 
 export const prefs = reactive<Prefs>({
   model: null,
-  lastProject: null,
-  assistantByProject: {},
   collapsedProjects: {},
   sidebarView: 'all',
   railScreens: 100,
