@@ -711,3 +711,106 @@ async fn assistant_intro_names_the_project_and_its_workspaces() {
             .contains("This session is in no project.")
     );
 }
+
+#[tokio::test]
+async fn unassigned_session_auto_enters_project_by_path_and_respects_privacy_and_decline() {
+    const PUBLIC_PROJ: &str = "0193a2f1-0000-7000-8000-00000000e1e1";
+    const SECRET_PROJ: &str = "0193a2f1-0000-7000-8000-00000000e2e2";
+    let home = tempfile::tempdir().unwrap();
+    crate::testutil::main_deck(home.path());
+    crate::testutil::create_deck(
+        home.path(),
+        "phira",
+        Some(&format!("id: {PUBLIC_PROJ}\nname: phira\nproject: true\n")),
+        &[(
+            "about",
+            "---\npinned: true\ndescription: rhythm game\n---\nPhira charter\n",
+        )],
+    );
+    crate::testutil::create_deck(
+        home.path(),
+        "secret",
+        Some(&format!(
+            "id: {SECRET_PROJ}\nname: secret\nproject: true\nprivate: true\n"
+        )),
+        &[],
+    );
+    let workspaces = rumu_core::Workspaces::new(rumu_core::ProjectWorkspaces::from([
+        (
+            PUBLIC_PROJ.into(),
+            vec![rumu_core::Workspace::new(
+                "phira".into(),
+                None,
+                "/code/phira".into(),
+                false,
+            )],
+        ),
+        (
+            SECRET_PROJ.into(),
+            vec![rumu_core::Workspace::new(
+                "secret".into(),
+                None,
+                "/code/secret".into(),
+                false,
+            )],
+        ),
+    ]));
+    let plugin = MemoryPlugin::new(rumu_cards::Decks::load(home.path()).unwrap())
+        .with_workspaces(workspaces);
+
+    // Assistant intro in an unassigned session lists non-private projects only.
+    let host = FakeRuntime::arc();
+    let intro = plugin
+        .on_hook("assistant-intro", &event("llm.pre"), &host.cx())
+        .await
+        .unwrap();
+    let text = &intro.effects[0].text;
+    assert!(
+        text.contains("`phira` (`@rumu:/decks/phira`) — rhythm game"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("secret"),
+        "private projects stay hidden: {text}"
+    );
+
+    // Mentioning a path inside a non-private project auto-enters it with auto=true.
+    let out = plugin
+        .on_hook(
+            "recall",
+            &prompt("check /code/phira/src/main.rs please"),
+            &host.cx(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.effects.len(), 1);
+    let m: rumu_core::CardMount = out.effects[0].decode().expect("card.mount");
+    assert_eq!(
+        m,
+        rumu_core::CardMount::auto_project(PUBLIC_PROJ, "/cards/phira")
+    );
+
+    // Private project paths never auto-enter.
+    let out = plugin
+        .on_hook("recall", &prompt("check /code/secret/notes.md"), &host.cx())
+        .await
+        .unwrap();
+    assert!(out.effects.is_empty());
+
+    // After declining auto-attachment, paths no longer auto-enter and intro omits the list.
+    host.state.lock().unwrap().auto_project_disabled = true;
+    let out = plugin
+        .on_hook(
+            "recall",
+            &prompt("check /code/phira/src/main.rs"),
+            &host.cx(),
+        )
+        .await
+        .unwrap();
+    assert!(out.effects.is_empty());
+    let intro = plugin
+        .on_hook("assistant-intro", &event("llm.pre"), &host.cx())
+        .await
+        .unwrap();
+    assert!(!intro.effects[0].text.contains("Available projects"));
+}

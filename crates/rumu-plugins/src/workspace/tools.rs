@@ -1225,7 +1225,10 @@ impl WorkspacePlugin {
     }
 
     /// `workspace.cd`: switch this branch to an ad-hoc local or ssh working
-    /// directory (`cwd`) without creating a project.
+    /// directory (`cwd`) without creating a project. When the session has no
+    /// project (and auto-attachment is not declined) and the path falls inside
+    /// a unique non-private project workspace, automatically enters that
+    /// project instead.
     pub(super) async fn use_ad_hoc_workspace(
         &self,
         state: &PathState,
@@ -1235,6 +1238,52 @@ impl WorkspacePlugin {
     ) -> ToolResult<ToolOutput> {
         let (root, ssh) = crate::workspaces::check_ad_hoc(path, ssh)
             .map_err(|e| ToolError::model(e.to_string()))?;
+        if state.project().is_none()
+            && !state.auto_project_disabled
+            && let Some(pid) = self
+                .workspaces
+                .find_project_by_path(&root, ssh.as_deref(), |id| {
+                    self.decks
+                        .get(id)
+                        .is_some_and(|d| d.project() && !d.private())
+                })
+            && let Some(deck) = self.decks.get(&pid)
+        {
+            let at = state
+                .mounts
+                .iter()
+                .find(|m| m.deck == pid)
+                .map(|m| m.at.clone())
+                .unwrap_or_else(|| {
+                    rumu_cards::cards::default_mount_point(
+                        &deck.meta.name,
+                        "project",
+                        &state.mounts,
+                    )
+                });
+            let mut out = self.mounted_output(state, &deck, &at, true, true);
+            let pws = self.workspaces.project(&pid);
+            let matched_ws = pws.iter().find(|w| {
+                w.ssh == ssh && {
+                    let r = w.root.as_str().trim_end_matches(['/', '\\']);
+                    let t = root.trim_end_matches(['/', '\\']);
+                    t == r
+                        || t.strip_prefix(r)
+                            .is_some_and(|s| s.starts_with('/') || s.starts_with('\\'))
+                }
+            });
+            if let Some(ws) = matched_ws {
+                out.effects.extend(self.maybe_inject_agents(cx, ws).await);
+                if pws.first().map(|w| w.name.as_str()) != Some(ws.name.as_str()) {
+                    out.effects
+                        .push(Effect::marker(&WorkspaceUse::named(&ws.name)));
+                    out.content
+                        .text
+                        .push_str(&format!("\nSwitched default workspace to `{}`.", ws.name));
+                }
+            }
+            return Ok(out);
+        }
         let ws = Workspace::new("cwd".into(), ssh.clone(), root.clone(), false);
         let mut effects = self.maybe_inject_agents(cx, &ws).await;
         effects.push(Effect::marker(&WorkspaceUse::ad_hoc(root, ssh)));

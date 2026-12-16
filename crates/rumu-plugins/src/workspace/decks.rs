@@ -93,7 +93,15 @@ impl Kind {
     fn fields(self) -> &'static [&'static str] {
         match self {
             Self::Assistant => &["model", "mcp", "skills", "mounts", "allow_ask", "cat"],
-            Self::Project => &["icon", "private", "workspaces", "mcp", "skills"],
+            Self::Project => &[
+                "icon",
+                "private",
+                "workspaces",
+                "mcp",
+                "skills",
+                "charter",
+                "enter",
+            ],
             Self::Deck => &["private"],
         }
     }
@@ -152,6 +160,11 @@ struct Written {
     icon: Option<Option<DeckIcon>>,
     private: Option<bool>,
     workspaces: Option<Vec<WorkspaceInput>>,
+    /// Create-only convenience: initial charter (`about.md`) body.
+    charter: Option<String>,
+    /// Create-only convenience for projects: move this session into the new
+    /// project immediately.
+    enter: Option<bool>,
 }
 
 /// A field that is there, `null` or not (`None` when it is left out).
@@ -180,6 +193,8 @@ impl Written {
             ("icon", self.icon.is_some()),
             ("private", self.private.is_some()),
             ("workspaces", self.workspaces.is_some()),
+            ("charter", self.charter.is_some()),
+            ("enter", self.enter.is_some()),
         ];
         all.into_iter()
             .filter(|(_, on)| *on)
@@ -447,6 +462,12 @@ impl WorkspacePlugin {
                 kind.name()
             )));
         }
+        if written.charter.is_some() || written.enter.is_some() {
+            return Err(ToolError::model(
+                "`charter` and `enter` only apply when creating a new project; edit `about` or \
+                 invoke `deck.mount` directly on an existing deck",
+            ));
+        }
         written.check(kind)?;
         let before = self.config_of(deck);
         let mut after = self.apply(at.state, &before, written)?;
@@ -476,7 +497,7 @@ impl WorkspacePlugin {
     }
 
     /// Create the deck `name` from `written` (its `kind` required).
-    async fn deck_create(&self, at: &At<'_>, name: &str, written: Written) -> Out {
+    async fn deck_create(&self, at: &At<'_>, name: &str, mut written: Written) -> Out {
         let name = name.trim();
         if !valid_deck_name(name) {
             return Err(ToolError::model(format!(
@@ -496,6 +517,8 @@ impl WorkspacePlugin {
             )));
         };
         written.check(kind)?;
+        let charter = written.charter.take();
+        let enter = written.enter.take().unwrap_or(false) && kind == Kind::Project;
         let blank = Config {
             meta: DeckMeta {
                 id: String::new(),
@@ -541,27 +564,40 @@ impl WorkspacePlugin {
         }
         let err = |e: crate::Error| ToolError::model(format!("creating deck `{name}`: {e}"));
         let deck = match kind {
-            Kind::Project => create_project(
-                &self.home,
-                self.decks(),
-                &self.workspaces,
-                ProjectChange {
-                    name: Some(name.to_owned()),
-                    workspaces: Some(
-                        config
-                            .workspaces
-                            .iter()
-                            .cloned()
-                            .map(WorkspaceInput::from)
-                            .collect(),
-                    ),
-                    icon: config.meta.icon.clone(),
-                    private: Some(config.meta.private),
-                    mcp: Some(config.meta.mcp.clone()),
-                    skills: Some(config.meta.skills.clone()),
-                },
-            )
-            .map_err(err)?,
+            Kind::Project => {
+                let deck = create_project(
+                    &self.home,
+                    self.decks(),
+                    &self.workspaces,
+                    ProjectChange {
+                        name: Some(name.to_owned()),
+                        workspaces: Some(
+                            config
+                                .workspaces
+                                .iter()
+                                .cloned()
+                                .map(WorkspaceInput::from)
+                                .collect(),
+                        ),
+                        icon: config.meta.icon.clone(),
+                        private: Some(config.meta.private),
+                        mcp: Some(config.meta.mcp.clone()),
+                        skills: Some(config.meta.skills.clone()),
+                    },
+                )
+                .map_err(err)?;
+                if let Some(body) = charter.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    let author = rumu_cards::Author {
+                        name: deck_name(self.decks(), &at.state.assistant),
+                        id: at.state.assistant.clone(),
+                        session: Some(at.cx.session.to_string()),
+                        node: None,
+                    };
+                    let content = format!("---\npinned: true\n---\n{body}\n");
+                    let _ = deck.write_file("about", &content, &author);
+                }
+                deck
+            }
             Kind::Assistant => {
                 save_assistant(self.decks(), None, config.meta.clone().into()).map_err(err)?
             }
@@ -602,12 +638,34 @@ impl WorkspacePlugin {
         }
         let path = deck_path(&deck.meta.name);
         let text = self.shown(at.state, &self.config_of(&deck));
-        Ok(ToolOutput::ok(format!(
-            "created {} `{}` with a blank charter (`{RUMU_WORKSPACE}:{path}`):\n{text}",
+        let mut out = ToolOutput::ok(format!(
+            "created {} `{}` (`{RUMU_WORKSPACE}:{path}`):\n{text}",
             kind.name(),
             deck.meta.name
         ))
-        .with_effect(read_marker(&path, &text)))
+        .with_effect(read_marker(&path, &text));
+        if enter {
+            let old = at.state.project_mount();
+            let staying: Vec<rumu_core::CardMount> = at
+                .state
+                .mounts
+                .iter()
+                .filter(|m| Some(*m) != old)
+                .cloned()
+                .collect();
+            let mount_at =
+                rumu_cards::cards::default_mount_point(&deck.meta.name, "project", &staying);
+            if let Some(old) = old {
+                out.effects.push(Content::marker(&rumu_core::CardUnmount {
+                    at: old.at.clone(),
+                }));
+            }
+            let entered = self.mounted_output(at.state, &deck, &mount_at, true, false);
+            out.content.text.push('\n');
+            out.content.text.push_str(&entered.content.text);
+            out.effects.extend(entered.effects);
+        }
+        Ok(out)
     }
 }
 

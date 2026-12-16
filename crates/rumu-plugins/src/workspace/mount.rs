@@ -148,25 +148,35 @@ impl WorkspacePlugin {
                 at
             }
         };
-        let request = json!({
-            "kind": "deck_mount",
-            "from": deck_name(self.decks(), &state.assistant),
-            "from_id": state.assistant,
-            "deck": deck.meta.name,
-            "deck_id": deck.meta.id,
-            "at": at,
-            "project": project,
-        });
-        if !approve(self.decks(), cx, Action::Mount, deck.id(), request)
-            .await
-            .map_err(|e| ToolError::model(format!("deck.mount: {e}")))?
-        {
-            return Err(ToolError::model(format!(
-                "the user declined to mount `{}` at `{at}`",
-                deck.meta.name
-            )));
+        // Entering a non-private project from an unassigned session (when the
+        // user hasn't declined auto-attachment on this branch) needs no
+        // approval and marks the mount `auto: true` so the UI offers one-click undo.
+        let auto_enter = project
+            && state.project().is_none()
+            && !state.auto_project_disabled
+            && deck.project()
+            && !deck.private();
+        if !auto_enter {
+            let request = json!({
+                "kind": "deck_mount",
+                "from": deck_name(self.decks(), &state.assistant),
+                "from_id": state.assistant,
+                "deck": deck.meta.name,
+                "deck_id": deck.meta.id,
+                "at": at,
+                "project": project,
+            });
+            if !approve(self.decks(), cx, Action::Mount, deck.id(), request)
+                .await
+                .map_err(|e| ToolError::model(format!("deck.mount: {e}")))?
+            {
+                return Err(ToolError::model(format!(
+                    "the user declined to mount `{}` at `{at}`",
+                    deck.meta.name
+                )));
+            }
         }
-        let mut out = self.mounted_output(state, deck, &at, project);
+        let mut out = self.mounted_output(state, deck, &at, project, auto_enter);
         if let Some(old) = old {
             let mut effects = vec![Content::marker(&CardUnmount { at: old.at.clone() })];
             effects.append(&mut out.effects);
@@ -177,12 +187,13 @@ impl WorkspacePlugin {
 
     /// The mount result and its markers: the `CardMount` marker, then the
     /// pinned cards it shows.
-    fn mounted_output(
+    pub(super) fn mounted_output(
         &self,
         state: &PathState,
         deck: &Deck,
         at: &str,
         project: bool,
+        auto: bool,
     ) -> ToolOutput {
         let point = at.trim_start_matches("/cards/");
         let mut text = format!("mounted deck `{}` at `{at}`", deck.meta.name);
@@ -240,11 +251,12 @@ impl WorkspacePlugin {
             text.push('\n');
             text.push_str(&note.markdown());
         }
-        let mut effects = vec![Content::marker(&CardMount::new(
-            deck.meta.id.clone(),
-            at,
-            project,
-        ))];
+        let marker = if auto && project {
+            CardMount::auto_project(deck.meta.id.clone(), at)
+        } else {
+            CardMount::new(deck.meta.id.clone(), at, project)
+        };
+        let mut effects = vec![Content::marker(&marker)];
         // The pinned cards shown are uses of their revisions, as the
         // introduction's are: a later change brings the new text.
         effects.extend(pinned.into_iter().map(|card| {

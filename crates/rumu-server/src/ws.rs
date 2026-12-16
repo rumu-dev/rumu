@@ -897,6 +897,10 @@ async fn dispatch(state: &AppState, method: &str, p: &Value) -> Result<Value> {
         "session.move" => {
             let session: SessionId = str_param(p, "session")?.into();
             let project = project_param(state, p)?;
+            let decline_auto = p
+                .get("decline_auto")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let info = kernel
                 .list_sessions()?
                 .into_iter()
@@ -921,6 +925,9 @@ async fn dispatch(state: &AppState, method: &str, p: &Value) -> Result<Value> {
                     text,
                     &CardUnmount { at: old.at.clone() },
                 ));
+            }
+            if project.is_none() && decline_auto {
+                notes.push(Content::marker(&rumu_core::ProjectDeclined {}));
             }
             if let Some(deck) = project {
                 // A deck mounted already is marked where it is.

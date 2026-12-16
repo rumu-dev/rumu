@@ -5798,14 +5798,18 @@ async fn deck_mount_borrows_a_project_or_moves_the_session_into_it() {
         out.content.text
     );
 
-    // A mount asks the user unless a grant covers it, with a `deck_mount`
+    // A plain mount asks the user unless a grant covers it, with a `deck_mount`
     // request.
     host.answers
         .lock()
         .unwrap()
         .push_back(json!({ "allow": false }));
     let out = plugin
-        .call_tool("invoke", mount_project("proj"), &cx)
+        .call_tool(
+            "invoke",
+            json!({ "action": "deck.mount", "path": "@rumu:/decks/proj" }),
+            &cx,
+        )
         .await
         .unwrap();
     assert!(
@@ -5819,7 +5823,7 @@ async fn deck_mount_borrows_a_project_or_moves_the_session_into_it() {
         assert_eq!(decisions[0]["kind"], "deck_mount");
         assert_eq!(decisions[0]["deck"], "proj");
         assert_eq!(decisions[0]["at"], "/cards/proj");
-        assert_eq!(decisions[0]["project"], true);
+        assert_eq!(decisions[0]["project"], false);
     }
     plugin
         .decks()
@@ -5864,8 +5868,8 @@ async fn deck_mount_borrows_a_project_or_moves_the_session_into_it() {
         out.content.text
     );
 
-    // `project: true` on it marks it where it is: the session is in it, and
-    // its first workspace is the default.
+    // `project: true` from an unassigned session enters a non-private project
+    // without asking and marks it `auto: true`; its first workspace is the default.
     let out = plugin
         .call_tool("invoke", mount_project("proj"), &cx)
         .await
@@ -5881,7 +5885,7 @@ async fn deck_mount_borrows_a_project_or_moves_the_session_into_it() {
     let marker: rumu_core::CardMount = out.effects[0].decode().unwrap();
     assert_eq!(
         marker,
-        rumu_core::CardMount::new(PROJECT_ID, "/cards/proj", true)
+        rumu_core::CardMount::auto_project(PROJECT_ID, "/cards/proj")
     );
     apply(&out);
     host.state.lock().unwrap().default_workspace = Some("app".into());
