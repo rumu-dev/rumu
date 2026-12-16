@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rumu_core::{PathState, Usage, Workspace};
+use rumu_core::{PathState, Usage};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
@@ -278,9 +278,8 @@ impl Session {
     }
 }
 
-/// The client's working directory as a registered workspace (registered now
-/// when it is not), and the project it goes in: the first that mounts it, or
-/// a new one of its name.
+/// The project for `cwd`: the first project mounting `cwd` inline, or a new
+/// project named after it.
 async fn place(rumu: &Rumu, cwd: &Path) -> Result<Place, String> {
     if !cwd.is_absolute() {
         return Err(format!("`cwd` must be an absolute path: {}", cwd.display()));
@@ -291,72 +290,56 @@ async fn place(rumu: &Rumu, cwd: &Path) -> Result<Place, String> {
         .filter(|c| *c != Component::CurDir)
         .collect();
     let root = root.to_string_lossy().into_owned();
-    let list: Vec<Workspace> =
-        serde_json::from_value(rumu.call("workspace.list", json!({})).await?)
+    let projects: Vec<rumu_plugins::Project> =
+        serde_json::from_value(rumu.call("project.list", json!({})).await?)
             .map_err(|e| e.to_string())?;
-    let workspace = match list
-        .iter()
-        .find(|w| w.is_local() && w.root.as_str() == root)
-    {
-        Some(w) => w.name.clone(),
+    let mounting = projects.iter().find_map(|p| {
+        let idx = p
+            .workspaces
+            .iter()
+            .position(|w| w.is_local() && w.root.as_str() == root)?;
+        Some((p.id.clone(), p.workspaces[idx].name.clone(), idx == 0))
+    });
+    let (project, workspace, default) = match mounting {
+        Some(found) => found,
         None => {
             let base = rumu_plugins::cwd_workspace_name(&root);
-            let name = (1..)
-                .map(|i| {
-                    if i == 1 {
-                        base.clone()
-                    } else {
-                        format!("{base}-{i}")
-                    }
-                })
-                .find(|n| !list.iter().any(|w| &w.name == n))
-                .unwrap_or(base);
-            rumu.call("workspace.upsert", json!({ "name": name, "root": root }))
-                .await?;
-            name
-        }
-    };
-    let projects = rumu.call("project.list", json!({})).await?;
-    let mounting = projects.as_array().into_iter().flatten().find(|p| {
-        p.get("workspaces")
-            .and_then(Value::as_array)
-            .is_some_and(|ws| ws.iter().any(|w| w.as_str() == Some(workspace.as_str())))
-    });
-    let (project, default) = match mounting {
-        Some(p) => (
-            p.get("id")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            p.pointer("/workspaces/0").and_then(Value::as_str) == Some(workspace.as_str()),
-        ),
-        None => {
             let mut last = String::new();
             let mut created = None;
             for i in 1..=10 {
                 let name = if i == 1 {
-                    workspace.clone()
+                    base.clone()
                 } else {
-                    format!("{workspace}-{i}")
+                    format!("{base}-{i}")
                 };
                 match rumu
                     .call(
                         "project.create",
-                        json!({ "name": name, "workspaces": [workspace] }),
+                        json!({
+                            "name": name,
+                            "workspaces": [{ "name": base, "root": root }]
+                        }),
                     )
                     .await
                 {
                     Ok(v) => {
-                        created = v
+                        let id = v
                             .pointer("/project/id")
                             .and_then(Value::as_str)
-                            .map(str::to_owned);
+                            .unwrap_or_default()
+                            .to_owned();
+                        let ws_name = v
+                            .pointer("/project/workspaces/0/name")
+                            .and_then(Value::as_str)
+                            .unwrap_or(&base)
+                            .to_owned();
+                        created = Some((id, ws_name, true));
                         break;
                     }
                     Err(e) => last = e,
                 }
             }
-            (created.ok_or(last)?, true)
+            created.ok_or(last)?
         }
     };
     Ok(Place {

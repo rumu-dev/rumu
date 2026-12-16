@@ -82,20 +82,23 @@ async fn scoped_child_cannot_read_an_out_of_scope_workspace() {
     let proj = tempfile::tempdir().unwrap();
     let other = tempfile::tempdir().unwrap();
     std::fs::write(other.path().join("secret.txt"), "top secret").unwrap();
-    let workspaces = Workspaces::new(vec![
-        Workspace {
-            name: "proj".into(),
-            ssh: None,
-            root: proj.path().to_string_lossy().into_owned().into(),
-            read_only: false,
-        },
-        Workspace {
-            name: "other".into(),
-            ssh: None,
-            root: other.path().to_string_lossy().into_owned().into(),
-            read_only: false,
-        },
-    ]);
+    let workspaces = Workspaces::new(rumu_core::ProjectWorkspaces::from([(
+        "proj-deck".into(),
+        vec![
+            Workspace {
+                name: "proj".into(),
+                ssh: None,
+                root: proj.path().to_string_lossy().into_owned().into(),
+                read_only: false,
+            },
+            Workspace {
+                name: "other".into(),
+                ssh: None,
+                root: other.path().to_string_lossy().into_owned().into(),
+                read_only: false,
+            },
+        ],
+    )]));
 
     let kernel = Kernel::new(
         Arc::new(Store::in_memory()),
@@ -108,7 +111,17 @@ async fn scoped_child_cannot_read_an_out_of_scope_workspace() {
         workspaces,
     )
     .unwrap();
-    let (session, _) = kernel.create_session("assistant".into()).await.unwrap();
+    let (session, _) = kernel
+        .create_rooted_session(rumu_core::SessionRoot {
+            assistant: "assistant".into(),
+            mounts: vec![rumu_core::CardMount::new(
+                "proj-deck",
+                "/cards/proj-deck",
+                true,
+            )],
+        })
+        .await
+        .unwrap();
     let branch = BranchId::from(session.main_branch.0.as_str());
     let mut rx = kernel.tap_pushes();
     kernel.prompt(&branch, "go").await.unwrap();

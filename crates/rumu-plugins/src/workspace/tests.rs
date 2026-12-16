@@ -5389,15 +5389,16 @@ fn project_setup() -> (
     let app_dir = home.path().join("app-ws");
     std::fs::create_dir_all(&proj_dir).unwrap();
     std::fs::create_dir_all(&app_dir).unwrap();
-    let registry = rumu_core::Workspaces::with_projects(
+    let registry = rumu_core::Workspaces::new(rumu_core::ProjectWorkspaces::from([(
+        PROJECT_ID.to_owned(),
         vec![
-            ws("proj", &proj_dir.to_string_lossy()),
             Workspace::new(
                 "app".into(),
                 None,
                 app_dir.to_string_lossy().into_owned(),
                 true,
             ),
+            ws("proj", &proj_dir.to_string_lossy()),
             Workspace::new(
                 "ci".into(),
                 Some("gw.example".into()),
@@ -5405,16 +5406,13 @@ fn project_setup() -> (
                 false,
             ),
         ],
-        rumu_core::ProjectWorkspaces::from([(
-            PROJECT_ID.to_owned(),
-            vec!["app".into(), "proj".into()],
-        )]),
-    );
+    )]));
     let plugin = deck_plugin_with(home.path(), registry.clone());
     let host = FakeRuntime::arc();
+    let project_ws = registry.project(PROJECT_ID);
     *host.state.lock().unwrap() = PathState {
-        workspaces: registry.list(),
-        mounted: registry.project(PROJECT_ID),
+        mounted: project_ws.iter().map(|w| w.name.clone()).collect(),
+        workspaces: project_ws,
         default_workspace: Some("app".into()),
         assistant: crate::testutil::TEST_ASSISTANT.into(),
         mounts: vec![
@@ -5428,28 +5426,38 @@ fn project_setup() -> (
 }
 
 #[tokio::test]
-async fn workspace_registry_reads_and_writes() {
-    let (home, plugin, host, cx, registry) = project_setup();
+async fn workspace_listing_reads_and_ad_hoc_cd() {
+    let (home, plugin, _host, cx, _registry) = project_setup();
 
-    // The listing: every workspace, location, ro, mounted and default, the
-    // project's first.
+    // The listing: this branch's project workspaces and `@rumu`.
     let out = plugin
         .call_tool("list", json!({ "path": "@rumu:/workspaces" }), &cx)
         .await
         .unwrap();
     assert!(!out.is_error, "{}", out.content.text);
-    let lines: Vec<&str> = entries(&out.content.text).lines().collect();
+    let body = entries(&out.content.text)
+        .split("\n\nactions:")
+        .next()
+        .unwrap();
+    let lines: Vec<&str> = body.lines().collect();
     assert_eq!(lines.len(), 4, "{}", out.content.text);
     assert!(lines[0].starts_with("* app local "), "{}", lines[0]);
     assert!(lines[0].ends_with(" ro  (mounted)"), "{}", lines[0]);
     assert!(lines[1].starts_with("  proj local "), "{}", lines[1]);
     assert!(lines[1].ends_with(" rw  (mounted)"), "{}", lines[1]);
     assert!(
-        lines[2].starts_with("  ci ssh:gw.example /srv/ci rw"),
+        lines[2].starts_with("  ci ssh:gw.example /srv/ci rw  (mounted)"),
         "{}",
         lines[2]
     );
     assert!(lines[3].starts_with("  @rumu "), "{}", lines[3]);
+    assert!(
+        out.content
+            .text
+            .contains("workspace.cd(path: string, ssh?: string)"),
+        "{}",
+        out.content.text
+    );
 
     // Reading an entry returns its YAML; unknown names are refused.
     let out = plugin
@@ -5485,31 +5493,47 @@ async fn workspace_registry_reads_and_writes() {
         out.content.text
     );
 
-    // Creating an entry needs no approval and saves it.
-    let new_dir = home.path().join("new-ws");
-    std::fs::create_dir(&new_dir).unwrap();
-    let created = format!("root: {}\n", new_dir.display());
+    // `workspace.cd` switches to an ad-hoc directory without creating a project.
+    let ad_hoc_dir = home.path().join("tmp-work");
+    std::fs::create_dir(&ad_hoc_dir).unwrap();
     let out = plugin
         .call_tool(
-            "write",
-            json!({ "path": "@rumu:/workspaces/new", "content": created.clone() }),
+            "invoke",
+            json!({
+                "action": "workspace.cd",
+                "path": "@rumu:/workspaces",
+                "args": { "path": ad_hoc_dir.to_string_lossy() }
+            }),
             &cx,
         )
         .await
         .unwrap();
     assert!(!out.is_error, "{}", out.content.text);
-    assert_eq!(
-        registry.get("new").unwrap().root.as_str(),
-        new_dir.to_string_lossy()
+    assert!(
+        out.content.text.contains("* cwd local "),
+        "{}",
+        out.content.text
     );
-    assert!(host.decisions.lock().unwrap().is_empty());
+    let marker: rumu_core::WorkspaceUse = out
+        .effects
+        .iter()
+        .find_map(|e| e.decode())
+        .expect("workspace.use marker");
+    assert_eq!(marker.name, "cwd");
+    assert_eq!(
+        marker.root.as_deref(),
+        Some(ad_hoc_dir.to_string_lossy().as_ref())
+    );
 
-    // A local root must be an existing directory.
-    let missing = format!("root: {}\n", home.path().join("ghost").display());
+    // Missing local directory is refused.
     let out = plugin
         .call_tool(
-            "write",
-            json!({ "path": "@rumu:/workspaces/new2", "content": missing }),
+            "invoke",
+            json!({
+                "action": "workspace.cd",
+                "path": "@rumu:/workspaces",
+                "args": { "path": home.path().join("nope").to_string_lossy() }
+            }),
             &cx,
         )
         .await
@@ -5519,170 +5543,8 @@ async fn workspace_registry_reads_and_writes() {
         "{}",
         out.content.text
     );
-    assert!(registry.get("new2").is_none());
 
-    // Identical content is a no-op.
-    let out = plugin
-        .call_tool(
-            "write",
-            json!({ "path": "@rumu:/workspaces/new", "content": created }),
-            &cx,
-        )
-        .await
-        .unwrap();
-    assert!(!out.is_error, "{}", out.content.text);
-    assert!(
-        out.content.text.contains("unchanged"),
-        "{}",
-        out.content.text
-    );
-    assert!(host.decisions.lock().unwrap().is_empty());
-
-    // Changing an existing entry asks the user (`workspace`).
-    host.answers
-        .lock()
-        .unwrap()
-        .push_back(json!({ "allow": true, "scope": "once" }));
-    let changed = format!("root: {}\nread_only: true\n", new_dir.display());
-    let out = plugin
-        .call_tool(
-            "write",
-            json!({ "path": "@rumu:/workspaces/new", "content": changed }),
-            &cx,
-        )
-        .await
-        .unwrap();
-    assert!(!out.is_error, "{}", out.content.text);
-    assert!(registry.get("new").unwrap().read_only);
-    {
-        let decisions = host.decisions.lock().unwrap();
-        assert_eq!(decisions.len(), 1, "{decisions:?}");
-        let request = &decisions[0];
-        assert_eq!(request["kind"], "workspace_change");
-        assert_eq!(request["name"], "new");
-        assert_eq!(request["from_id"], crate::testutil::TEST_ASSISTANT);
-        assert!(
-            request["before"].as_str().unwrap().contains("root:"),
-            "{request}"
-        );
-        assert!(
-            request["after"]
-                .as_str()
-                .unwrap()
-                .contains("read_only: true"),
-            "{request}"
-        );
-    }
-
-    // A declined change leaves the entry alone.
-    host.answers
-        .lock()
-        .unwrap()
-        .push_back(json!({ "allow": false }));
-    let out = plugin
-        .call_tool(
-            "write",
-            json!({ "path": "@rumu:/workspaces/new", "content": format!("root: {}\n", new_dir.display()) }),
-            &cx,
-        )
-        .await
-        .unwrap();
-    assert!(
-        out.is_error && out.content.text.contains("declined"),
-        "{}",
-        out.content.text
-    );
-    assert!(registry.get("new").unwrap().read_only);
-
-    // Nobody answering is no approval either, and the model hears which.
-    host.answers
-        .lock()
-        .unwrap()
-        .push_back(serde_json::Value::Null);
-    let out = plugin
-        .call_tool(
-            "write",
-            json!({ "path": "@rumu:/workspaces/new", "content": format!("root: {}\n", new_dir.display()) }),
-            &cx,
-        )
-        .await
-        .unwrap();
-    assert!(
-        out.is_error && out.content.text.contains("did not answer within 10 min"),
-        "{}",
-        out.content.text
-    );
-    assert!(registry.get("new").unwrap().read_only);
-
-    // Edit changes an existing entry through the same approval path.
-    host.answers
-        .lock()
-        .unwrap()
-        .push_back(json!({ "allow": true }));
-    let out = plugin
-        .call_tool(
-            "edit",
-            json!({
-                "path": "@rumu:/workspaces/new",
-                "old_string": "read_only: true",
-                "new_string": "read_only: false",
-            }),
-            &cx,
-        )
-        .await
-        .unwrap();
-    assert!(!out.is_error, "{}", out.content.text);
-    assert!(!registry.get("new").unwrap().read_only);
-    let out = plugin
-        .call_tool(
-            "edit",
-            json!({
-                "path": "@rumu:/workspaces/ghost",
-                "old_string": "a",
-                "new_string": "b",
-            }),
-            &cx,
-        )
-        .await
-        .unwrap();
-    assert!(out.is_error, "{}", out.content.text);
-}
-
-/// Deleting a registry entry asks the user and unmounts it everywhere, as
-/// the web's `workspace.delete` does.
-#[tokio::test]
-async fn workspace_entries_are_deleted_with_approval() {
-    let (_home, plugin, host, cx, registry) = project_setup();
-    host.answers
-        .lock()
-        .unwrap()
-        .push_back(json!({ "allow": false }));
-    let args = json!({ "path": "@rumu:/workspaces/proj" });
-    let out = plugin.call_tool("delete", args.clone(), &cx).await.unwrap();
-    assert!(
-        out.is_error && out.content.text.contains("declined"),
-        "{}",
-        out.content.text
-    );
-    assert!(registry.get("proj").is_some());
-    let request = host.decisions.lock().unwrap().last().cloned().unwrap();
-    assert_eq!(request["kind"], "workspace_delete");
-    assert!(request["before"].as_str().unwrap().contains("root:"));
-
-    host.answers
-        .lock()
-        .unwrap()
-        .push_back(json!({ "allow": true }));
-    let out = plugin.call_tool("delete", args, &cx).await.unwrap();
-    assert!(!out.is_error, "{}", out.content.text);
-    assert!(registry.get("proj").is_none());
-    assert_eq!(registry.project(PROJECT_ID), ["app"]);
-
-    let out = plugin
-        .call_tool("delete", json!({ "path": "@rumu:/workspaces/nope" }), &cx)
-        .await
-        .unwrap();
-    assert!(out.is_error, "{}", out.content.text);
+    // `/workspaces` entries are read-only; `/tasks` still refuses delete.
     let out = plugin
         .call_tool("delete", json!({ "path": "@rumu:/tasks" }), &cx)
         .await
@@ -5838,19 +5700,19 @@ fn mount_setup() -> (
     );
     let app_dir = home.path().join("app-ws");
     std::fs::create_dir(&app_dir).unwrap();
-    let registry = rumu_core::Workspaces::with_projects(
+    let registry = rumu_core::Workspaces::new(rumu_core::ProjectWorkspaces::from([(
+        PROJECT_ID.to_owned(),
         vec![Workspace::new(
             "app".into(),
             None,
             app_dir.to_string_lossy().into_owned(),
             false,
         )],
-        rumu_core::ProjectWorkspaces::from([(PROJECT_ID.to_owned(), vec!["app".into()])]),
-    );
+    )]));
     let plugin = deck_plugin_with(home.path(), registry.clone());
     let host = FakeRuntime::arc();
     *host.state.lock().unwrap() = PathState {
-        workspaces: registry.list(),
+        workspaces: registry.project(PROJECT_ID),
         default_workspace: Some(RUMU_WORKSPACE.into()),
         assistant: crate::testutil::TEST_ASSISTANT.into(),
         mounts: vec![rumu_core::CardMount::new(
@@ -5979,7 +5841,7 @@ async fn deck_mount_borrows_a_project_or_moves_the_session_into_it() {
     assert!(!out.is_error, "{}", out.content.text);
     let text = &out.content.text;
     assert!(
-        text.contains("at `/cards/proj`") && text.contains("Its workspaces: `app`."),
+        text.contains("at `/cards/proj`") && text.contains("Its workspaces: `app` (local "),
         "{text}"
     );
     assert!(
@@ -6362,9 +6224,10 @@ fn decks_setup() -> (
     hidden_deck(home.path());
     let plugin = deck_plugin_with(home.path(), registry.clone());
     let host = FakeRuntime::arc();
+    let project_ws = registry.project(PROJECT_ID);
     *host.state.lock().unwrap() = PathState {
-        workspaces: registry.list(),
-        mounted: registry.project(PROJECT_ID),
+        mounted: project_ws.iter().map(|w| w.name.clone()).collect(),
+        workspaces: project_ws,
         default_workspace: Some("app".into()),
         assistant: crate::testutil::TEST_ASSISTANT.into(),
         mounts: vec![
@@ -6416,9 +6279,14 @@ async fn decks_list_by_name_and_read_by_kind() {
         json!({ "path": "@rumu:/decks/proj" }),
     )
     .await;
-    assert_eq!(
-        out.content.text,
-        "kind: project\nmcp: {}\nskills: []\nprivate: false\nworkspaces:\n- app\n- proj\n"
+    assert!(
+        out.content
+            .text
+            .starts_with("kind: project\nmcp: {}\nskills: []\nprivate: false\nworkspaces:\n")
+            && out.content.text.contains("name: app")
+            && out.content.text.contains("name: proj"),
+        "{}",
+        out.content.text
     );
     assert_eq!(out.effects[0].data.as_ref().unwrap().tag, "config.read");
 
@@ -6506,11 +6374,19 @@ async fn deck_writes_follow_a_read_and_ask_by_field() {
         &plugin,
         &host,
         "write",
-        write("@rumu:/decks/proj", "workspaces: [proj, app]\n"),
+        write(
+            "@rumu:/decks/proj",
+            "workspaces:\n- { name: proj, root: /tmp/proj }\n- { name: app, root: /tmp/app }\n",
+        ),
     )
     .await;
     assert!(!out.is_error, "{}", out.content.text);
-    assert_eq!(registry.project(PROJECT_ID), ["proj", "app"]);
+    let names: Vec<String> = registry
+        .project(PROJECT_ID)
+        .into_iter()
+        .map(|w| w.name)
+        .collect();
+    assert_eq!(names, ["proj", "app"]);
     assert!(host.decisions.lock().unwrap().is_empty());
     // Its skills too, like the assistant's own.
     let out = call(
@@ -6647,15 +6523,20 @@ async fn deck_writes_follow_a_read_and_ask_by_field() {
             "edit",
             json!({
                 "path": "@rumu:/decks/proj",
-                "old_string": "- proj\n- app",
-                "new_string": "- app\n- proj",
+                "old_string": "name: proj\n  root: /tmp/proj\n- name: app\n  root: /tmp/app",
+                "new_string": "name: app\n  root: /tmp/app\n- name: proj\n  root: /tmp/proj",
             }),
             &host.cx(),
         )
         .await
         .unwrap();
     assert!(!out.is_error, "{}", out.content.text);
-    assert_eq!(registry.project(PROJECT_ID), ["app", "proj"]);
+    let names: Vec<String> = registry
+        .project(PROJECT_ID)
+        .into_iter()
+        .map(|w| w.name)
+        .collect();
+    assert_eq!(names, ["app", "proj"]);
 }
 
 #[tokio::test]
@@ -6688,7 +6569,10 @@ async fn decks_are_created_and_renamed_by_writing() {
     let out = plugin
         .call_tool(
             "write",
-            write("@rumu:/decks/fresh", "kind: project\nworkspaces: [app]\n"),
+            write(
+                "@rumu:/decks/fresh",
+                "kind: project\nworkspaces:\n- { name: app, root: /tmp/fresh-app }\n",
+            ),
             &cx,
         )
         .await
@@ -6705,7 +6589,12 @@ async fn decks_are_created_and_renamed_by_writing() {
         .find(|d| d.meta.name == "fresh")
         .unwrap();
     assert!(fresh.project());
-    assert_eq!(registry.project(fresh.id()), ["app"]);
+    let fresh_names: Vec<String> = registry
+        .project(fresh.id())
+        .into_iter()
+        .map(|w| w.name)
+        .collect();
+    assert_eq!(fresh_names, ["app"]);
     let session = cx.session.to_string();
     for action in [Action::Mount, Action::Write] {
         assert!(plugin.decks().allowed(action, &session, main, fresh.id()));
@@ -6853,7 +6742,7 @@ async fn plugin_mounts_serve_their_paths() {
     // The root lists the mount after rumu's own; `cards` stays rumu's.
     let out = call("list", json!({ "path": "@rumu:/" })).await;
     assert!(
-        out.content.text.ends_with("\nworkspaces/ — the workspaces: the registry, then `@scratch` and `@rumu`\nnotes/ — notes (plugin `notes`)"),
+        out.content.text.ends_with("\nworkspaces/ — this branch's workspaces (the project's, ad-hoc `cwd`, `@scratch`, `@rumu`)\nnotes/ — notes (plugin `notes`)"),
         "{}",
         out.content.text
     );

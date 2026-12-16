@@ -47,8 +47,9 @@ pub use workspace::{
     revert_note, revert_plan, save_page, snapshot_file,
 };
 pub use workspaces::{
-    PROJECTS_FILE, Project, WORKSPACES_FILE, cwd_workspace_name, drop_project, load_workspaces,
-    project_of, projects, remove_workspace, seed_project, set_project_workspaces, upsert_workspace,
+    PROJECTS_FILE, Project, WORKSPACES_FILE, WorkspaceInput, check_ad_hoc, cwd_workspace_name,
+    drop_project, load_workspaces, project_of, projects, resolve_project_workspaces, seed_project,
+    set_project_workspaces,
 };
 
 #[cfg(test)]

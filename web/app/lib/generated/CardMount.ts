@@ -19,4 +19,10 @@ at: string,
  * not one it only borrows). A path has at most one: moving to another
  * project unmounts the old one first.
  */
-project: boolean, };
+project: boolean, 
+/**
+ * True when the session entered this project automatically (by path or
+ * model inference) rather than by explicit user choice; the UI offers a
+ * one-click undo that declines further auto-attachment on this branch.
+ */
+auto?: boolean, };

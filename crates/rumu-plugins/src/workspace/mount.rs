@@ -73,9 +73,13 @@ impl WorkspacePlugin {
     /// address applies, else `@scratch`.
     fn default_moved(&self, state: &PathState, project: Option<&str>) -> String {
         let after = project
-            .into_iter()
-            .flat_map(|p| self.workspaces.project(p))
-            .find(|n| state.workspaces.iter().any(|w| &w.name == n))
+            .and_then(|p| self.workspaces.project(p).into_iter().next())
+            .filter(|w| {
+                state.restrict.as_ref().is_none_or(|allowed| {
+                    allowed.iter().any(|a| a == &w.name || a == w.root.as_str())
+                })
+            })
+            .map(|w| w.name)
             .unwrap_or_else(|| SCRATCH_WORKSPACE.to_owned());
         if state.default_workspace.as_deref() == Some(after.as_str()) {
             String::new()
@@ -183,8 +187,8 @@ impl WorkspacePlugin {
         let point = at.trim_start_matches("/cards/");
         let mut text = format!("mounted deck `{}` at `{at}`", deck.meta.name);
         if deck.project() {
-            let names = self.workspaces.project(deck.id());
-            if names.is_empty() {
+            let list = self.workspaces.project(deck.id());
+            if list.is_empty() {
                 text.push_str(&format!(
                     "\nIt mounts no workspace; add some to `workspaces:` in \
                      `{RUMU_WORKSPACE}:/decks/{}`.",
@@ -193,9 +197,8 @@ impl WorkspacePlugin {
             } else {
                 text.push_str(&format!(
                     "\nIts workspaces: {}.",
-                    names
-                        .iter()
-                        .map(|n| format!("`{n}`"))
+                    list.iter()
+                        .map(|w| format!("`{}` ({} {})", w.name, w.label(), w.root))
                         .collect::<Vec<_>>()
                         .join(", ")
                 ));

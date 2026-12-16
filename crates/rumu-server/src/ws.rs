@@ -20,7 +20,7 @@ use rumu_cards::cards::default_mount_point;
 use rumu_cards::{Author, Cards, Decks, library};
 use rumu_core::{
     BranchId, BranchKind, CardMount, CardUnmount, Content, NodeId, SessionId, SessionRoot, TaskId,
-    Workspace, Workspaces,
+    Workspaces,
 };
 use rumu_kernel::Kernel;
 use rumu_plugins::{Assistant, assistant_of};
@@ -347,8 +347,21 @@ async fn file_image(
     {
         return (StatusCode::BAD_REQUEST, "not a session id").into_response();
     }
-    let mut workspaces = state.workspaces.list();
-    workspaces.push(state.workspaces.scratch(&SessionId::from(session.as_str())));
+    let sid = SessionId::from(session.as_str());
+    let mut workspaces = state
+        .kernel
+        .list_sessions()
+        .ok()
+        .and_then(|list| list.into_iter().find(|s| s.id == sid))
+        .and_then(|s| state.kernel.branch_path(&s.main_branch).ok())
+        .map(|(_, st)| st.workspaces)
+        .unwrap_or_else(|| vec![state.workspaces.scratch(&sid)]);
+    if !workspaces
+        .iter()
+        .any(|w| w.name == rumu_core::SCRATCH_WORKSPACE)
+    {
+        workspaces.push(state.workspaces.scratch(&sid));
+    }
     let addr = match rumu_core::resolve(raw, &workspaces, None) {
         Ok(addr) => addr,
         Err(e) => return not_found(e.to_string()),
@@ -926,7 +939,7 @@ async fn dispatch(state: &AppState, method: &str, p: &Value) -> Result<Value> {
                         "Its workspaces: {}.",
                         workspaces
                             .iter()
-                            .map(|n| format!("`{n}`"))
+                            .map(|w| format!("`{}` ({} {})", w.name, w.label(), w.root))
                             .collect::<Vec<_>>()
                             .join(", ")
                     )
@@ -953,14 +966,14 @@ async fn dispatch(state: &AppState, method: &str, p: &Value) -> Result<Value> {
             &state.workspaces
         ))),
 
-        // A new project deck (blank charter) mounting `workspaces`.
+        // A new project deck (blank charter) with inline `workspaces`.
         "project.create" => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Create {
                 name: String,
                 #[serde(default)]
-                workspaces: Vec<String>,
+                workspaces: Vec<rumu_plugins::WorkspaceInput>,
                 #[serde(default)]
                 icon: Option<rumu_cards::DeckIcon>,
                 #[serde(default)]
@@ -988,7 +1001,7 @@ async fn dispatch(state: &AppState, method: &str, p: &Value) -> Result<Value> {
         }
 
         // Rename a project, set its icon (an empty one clears it), privacy,
-        // MCP servers and skills, and/or replace the workspaces it mounts
+        // MCP servers and skills, and/or replace its inline workspaces
         // (in order; the first is its default).
         "project.update" => {
             #[derive(Deserialize)]
@@ -998,7 +1011,7 @@ async fn dispatch(state: &AppState, method: &str, p: &Value) -> Result<Value> {
                 #[serde(default)]
                 name: Option<String>,
                 #[serde(default)]
-                workspaces: Option<Vec<String>>,
+                workspaces: Option<Vec<rumu_plugins::WorkspaceInput>>,
                 #[serde(default)]
                 icon: Option<rumu_cards::DeckIcon>,
                 #[serde(default)]
@@ -1268,36 +1281,6 @@ async fn dispatch(state: &AppState, method: &str, p: &Value) -> Result<Value> {
             if !state.settings.restart_plugin(name) {
                 return Err(ServerError::InvalidParams(format!("no plugin `{name}`")));
             }
-            Ok(json!({}))
-        }
-
-        // The workspace registry (`workspaces.yaml`). Every change is pushed
-        // as `workspaces.updated`.
-        "workspace.list" => Ok(json!(state.workspaces.list())),
-
-        // Add a workspace, or replace the one of the same name.
-        "workspace.upsert" => {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Upsert {
-                name: String,
-                root: String,
-                #[serde(default)]
-                ssh: Option<String>,
-                #[serde(default)]
-                read_only: bool,
-            }
-            let req: Upsert = serde_json::from_value(p.clone())
-                .map_err(|e| ServerError::InvalidParams(e.to_string()))?;
-            let ws = Workspace::new(req.name, req.ssh, req.root, req.read_only);
-            let ws = rumu_plugins::upsert_workspace(&state.home, &state.workspaces, ws)?;
-            Ok(json!({ "workspace": ws }))
-        }
-
-        // Remove a workspace, and from every project that mounts it.
-        "workspace.delete" => {
-            let name = str_param(p, "name")?;
-            rumu_plugins::remove_workspace(&state.home, &state.workspaces, name)?;
             Ok(json!({}))
         }
 
@@ -1732,17 +1715,30 @@ which you can read, edit and `show`.",
             Ok(json!({}))
         }
 
-        // Make the registered workspace `name` the branch's default, telling
+        // Make a workspace of the branch (`name`) or an ad-hoc working
+        // directory (`path`, optional `ssh`) the branch's default, telling
         // the model `text`.
         "branch.use_workspace" => {
             let branch: BranchId = str_param(p, "branch")?.into();
-            let name = str_param(p, "name")?;
-            if state.workspaces.get(name).is_none() {
-                return Err(ServerError::InvalidParams(format!("no workspace `{name}`")));
-            }
             let text = str_param(p, "text")?;
+            let marker = if let Some(path) = p.get("path").and_then(Value::as_str) {
+                let ssh = p.get("ssh").and_then(Value::as_str).map(str::to_owned);
+                let (root, ssh) = rumu_plugins::check_ad_hoc(path, ssh)?;
+                rumu_core::WorkspaceUse::ad_hoc(root, ssh)
+            } else {
+                let name = str_param(p, "name")?;
+                let (_, st) = kernel.branch_path(&branch)?;
+                if name != rumu_core::RUMU_WORKSPACE
+                    && !st.workspaces.iter().any(|w| w.name == name)
+                {
+                    return Err(ServerError::InvalidParams(format!(
+                        "no workspace `{name}` on this branch"
+                    )));
+                }
+                rumu_core::WorkspaceUse::named(name)
+            };
             kernel
-                .use_workspace(&branch, name.to_owned(), text.to_owned())
+                .use_workspace(&branch, marker, text.to_owned())
                 .await?;
             Ok(json!({}))
         }

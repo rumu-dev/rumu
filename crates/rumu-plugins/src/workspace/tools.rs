@@ -133,19 +133,19 @@ const ARTIFACT_MAX_BYTES: usize = 5 * 1024 * 1024;
 /// The largest other file `show` snapshots (media, downloads).
 const ARTIFACT_MAX_BINARY_BYTES: usize = 64 * 1024 * 1024;
 
-const INSTRUCTIONS: &str = "Files live in workspaces. A workspace is a name for a root \
-directory on this machine or an ssh host; the name is not a folder and never appears inside a \
-path. A tool `path` is either a plain path in the default workspace (relative to its root, or \
-absolute on its machine), or `<workspace>:<path>` for any workspace — the colon separates the \
-name from the path:\n\
+const INSTRUCTIONS: &str = "Files live in workspaces: a project's directories, an ad-hoc working \
+directory (`cwd`), `@scratch`, and `@rumu`. A tool `path` is either a plain path in the default \
+workspace (relative to its root, or absolute on this machine), or `<workspace>:<path>` for any \
+workspace on this branch — the colon separates the name from the path:\n\
 - `src/main.rs`, `/etc/hosts` → the default workspace\n\
 - `app:/var/log/app.log` → workspace `app`\n\
 - `@scratch:page.html`, `@scratch:` (its root) → the scratch workspace\n\
 Name files the same way when you mention them to the user. \
 `bash` runs in the default workspace's root (or `workspace`'s), so relative paths match the file \
-tools. `list @rumu:/workspaces` lists the workspaces; `invoke` `workspace.use` on one \
-(`path: \"@rumu:/workspaces/<name>\"`) makes it the default. Read-only \
-workspaces refuse writes and bash.\n\n\
+tools. `list @rumu:/workspaces` lists this branch's workspaces; `invoke` `workspace.cd` \
+(`path: \"@rumu:/workspaces\"`, `args: { path, ssh? }`) switches to any local or ssh directory \
+without creating a project, and `workspace.use` on `@rumu:/workspaces/<name>` switches among \
+named workspaces. Read-only workspaces refuse writes and bash.\n\n\
 `@scratch` is this session's throwaway workspace on this machine, shared with its branches and \
 sub-agents and deleted with the session. Use it for scripts, downloads, clones and generated \
 files; what should outlive the session belongs in a card or a project workspace. Its \
@@ -1212,15 +1212,38 @@ impl WorkspacePlugin {
         if let Some(ws) = state.workspaces.iter().find(|w| w.name == name).cloned() {
             effects.extend(self.maybe_inject_agents(cx, &ws).await);
         }
-        effects.push(Effect::marker(&WorkspaceUse {
-            name: name.to_owned(),
-        }));
+        effects.push(Effect::marker(&WorkspaceUse::named(name)));
         // The marker lands at the next safe point; report the listing as if
         // the new default were already in effect.
         let mut after = state.clone();
         after.default_workspace = Some(name.to_owned());
         Ok(ToolOutput::ok(format!(
             "default workspace set; workspaces:\n{}",
+            self.listing(&after).await
+        ))
+        .with_effects(effects))
+    }
+
+    /// `workspace.cd`: switch this branch to an ad-hoc local or ssh working
+    /// directory (`cwd`) without creating a project.
+    pub(super) async fn use_ad_hoc_workspace(
+        &self,
+        state: &PathState,
+        path: &str,
+        ssh: Option<String>,
+        cx: &Cx,
+    ) -> ToolResult<ToolOutput> {
+        let (root, ssh) = crate::workspaces::check_ad_hoc(path, ssh)
+            .map_err(|e| ToolError::model(e.to_string()))?;
+        let ws = Workspace::new("cwd".into(), ssh.clone(), root.clone(), false);
+        let mut effects = self.maybe_inject_agents(cx, &ws).await;
+        effects.push(Effect::marker(&WorkspaceUse::ad_hoc(root, ssh)));
+        let mut after = state.clone();
+        after.workspaces.retain(|w| w.name != "cwd");
+        after.workspaces.insert(0, ws);
+        after.default_workspace = Some("cwd".into());
+        Ok(ToolOutput::ok(format!(
+            "working directory set; workspaces:\n{}",
             self.listing(&after).await
         ))
         .with_effects(effects))

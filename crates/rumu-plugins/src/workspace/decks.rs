@@ -33,6 +33,7 @@ use serde_json::{Value, json};
 
 use crate::approve::{allowed, approve, confirm, deck_name};
 use crate::decks::{ProjectChange, create_project, save_assistant, update_project};
+use crate::workspaces::{WorkspaceInput, resolve_project_workspaces};
 
 use super::WorkspacePlugin;
 use super::tools::replace_occurrences;
@@ -130,7 +131,7 @@ struct Shown {
     #[serde(skip_serializing_if = "Option::is_none")]
     private: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    workspaces: Option<Vec<String>>,
+    workspaces: Option<Vec<WorkspaceInput>>,
 }
 
 /// What a write gives: each field left out keeps its value; `null` clears
@@ -150,7 +151,7 @@ struct Written {
     #[serde(default, deserialize_with = "present")]
     icon: Option<Option<DeckIcon>>,
     private: Option<bool>,
-    workspaces: Option<Vec<String>>,
+    workspaces: Option<Vec<WorkspaceInput>>,
 }
 
 /// A field that is there, `null` or not (`None` when it is left out).
@@ -208,11 +209,11 @@ impl Written {
 }
 
 /// One deck's configuration as the model reads and writes it: its
-/// `deck.yaml` and, for a project, the workspaces it mounts.
+/// `deck.yaml` and, for a project, its inline workspaces.
 #[derive(Debug, Clone, PartialEq)]
 struct Config {
     meta: DeckMeta,
-    workspaces: Vec<String>,
+    workspaces: Vec<rumu_core::Workspace>,
 }
 
 impl WorkspacePlugin {
@@ -282,7 +283,14 @@ impl WorkspacePlugin {
                 shown.skills = Some(meta.skills.clone());
                 shown.icon = meta.icon.clone();
                 shown.private = Some(meta.private);
-                shown.workspaces = Some(config.workspaces.clone());
+                shown.workspaces = Some(
+                    config
+                        .workspaces
+                        .iter()
+                        .cloned()
+                        .map(WorkspaceInput::from)
+                        .collect(),
+                );
             }
             Kind::Deck => shown.private = Some(meta.private),
         }
@@ -342,8 +350,9 @@ impl WorkspacePlugin {
             ids.extend(meta.allow_ask.iter().filter(|id| hidden(id)).cloned());
             meta.allow_ask = ids;
         }
-        if let Some(names) = written.workspaces {
-            next.workspaces = names;
+        if let Some(inputs) = written.workspaces {
+            next.workspaces =
+                resolve_project_workspaces(inputs).map_err(|e| ToolError::model(e.to_string()))?;
         }
         Ok(next)
     }
@@ -361,10 +370,11 @@ impl WorkspacePlugin {
             }
             Kind::Project => {
                 let workspaces = next.workspaces;
+                let changed = workspaces != self.workspaces.project(deck.id());
                 let change = ProjectChange {
                     name: Some(next.meta.name),
-                    workspaces: (workspaces != self.workspaces.project(deck.id()))
-                        .then_some(workspaces),
+                    workspaces: changed
+                        .then(|| workspaces.into_iter().map(WorkspaceInput::from).collect()),
                     icon: Some(next.meta.icon.unwrap_or_default()),
                     private: Some(next.meta.private),
                     mcp: Some(next.meta.mcp),
@@ -537,7 +547,14 @@ impl WorkspacePlugin {
                 &self.workspaces,
                 ProjectChange {
                     name: Some(name.to_owned()),
-                    workspaces: Some(config.workspaces.clone()),
+                    workspaces: Some(
+                        config
+                            .workspaces
+                            .iter()
+                            .cloned()
+                            .map(WorkspaceInput::from)
+                            .collect(),
+                    ),
                     icon: config.meta.icon.clone(),
                     private: Some(config.meta.private),
                     mcp: Some(config.meta.mcp.clone()),

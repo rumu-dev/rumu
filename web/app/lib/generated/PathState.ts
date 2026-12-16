@@ -43,4 +43,14 @@ mounts: Array<CardMount>,
  * The last `model.use` marker: unset (or after a `model.reset`) runs
  * on the assistant's model.
  */
-model?: ModelUse | null, };
+model?: ModelUse | null, 
+/**
+ * An ad-hoc working directory set on this branch by a `workspace.use`
+ * marker carrying a `root` (cleared on project change).
+ */
+ad_hoc_workspace?: Workspace, 
+/**
+ * True after a `project.declined` marker: automatic project attachment
+ * stays off on this branch.
+ */
+auto_project_disabled?: boolean, };

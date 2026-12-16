@@ -67,16 +67,19 @@ pub async fn boot(home: &Path) -> Result<Booted> {
         &home.join("cache/session-index"),
     )?);
     let blobs = Blobs::in_home(home)?;
-    // A home without a registry starts with the current directory as its
-    // one workspace, in a project of its own unless it is $HOME.
-    let fresh = !home.join(rumu_plugins::WORKSPACES_FILE).exists();
+    // A fresh home starts with the current directory in a project of its own
+    // unless it is $HOME.
+    let fresh = !home.join(rumu_plugins::PROJECTS_FILE).exists()
+        && !home.join(rumu_plugins::WORKSPACES_FILE).exists();
     let workspaces = rumu_plugins::load_workspaces(home)?;
-    let names: Vec<String> = workspaces.list().into_iter().map(|w| w.name).collect();
-    info!(workspaces = %names.join(", "), "workspaces loaded");
     let decks = rumu_cards::Decks::load(home)?;
     if fresh {
         rumu_plugins::seed_project(home, &decks, &workspaces)?;
     }
+    info!(
+        projects = workspaces.projects().len(),
+        "project workspaces loaded"
+    );
     let mcp = rumu_plugins::McpHub::new(home);
     let skills = Arc::new(rumu_plugins::Skills::new(home));
     let plugins = Arc::new(rumu_plugins::PluginSet::new(

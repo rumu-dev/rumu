@@ -8,7 +8,7 @@ use rumu_cards::{Deck, DeckCat, DeckIcon, DeckMeta, DeckMount, Decks};
 use rumu_core::{McpUse, ModelUse, PathState, Workspaces};
 
 use crate::Result;
-use crate::workspaces::set_project_workspaces;
+use crate::workspaces::{WorkspaceInput, set_project_workspaces};
 
 /// The decks whose MCP servers and skills a path uses, as they are now: its
 /// assistant's, then its project's. A change to either reaches its running
@@ -76,8 +76,8 @@ pub fn save_assistant(
 #[derive(Debug, Clone, Default)]
 pub struct ProjectChange {
     pub name: Option<String>,
-    /// The workspaces it mounts, in order (the first is its default).
-    pub workspaces: Option<Vec<String>>,
+    /// The inline workspaces it mounts, in order (the first is its default).
+    pub workspaces: Option<Vec<WorkspaceInput>>,
     /// Its seal; an empty one clears it.
     pub icon: Option<DeckIcon>,
     pub private: Option<bool>,
