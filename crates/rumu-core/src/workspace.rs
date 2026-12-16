@@ -115,40 +115,32 @@ impl Workspace {
     }
 }
 
-/// Each project's mounted workspaces: project deck id → workspace names, in
-/// order (the first is the project's default).
-pub type ProjectWorkspaces = BTreeMap<String, Vec<String>>;
+/// Each project's mounted workspaces: project deck id → workspaces, in
+/// order (the first is the project's default). Names are unique within a
+/// project.
+pub type ProjectWorkspaces = BTreeMap<String, Vec<Workspace>>;
 
-/// The workspace registry: every workspace the user added
-/// (`RUMU_HOME/workspaces.yaml`) and the workspaces each project mounts
-/// (`RUMU_HOME/projects.yaml`), both written only by rumu. Every registered
-/// workspace is addressable from every session; a session's project decides
-/// which are mounted (see [`crate::PathState`]). Cheap to clone; every
-/// handle sees the same lists, so edits apply to running sessions.
+/// Every project's inline workspaces (`RUMU_HOME/projects.yaml`, written
+/// only by rumu). Cheap to clone; every handle sees the same map, so edits
+/// apply to running sessions.
 ///
 /// It also knows where sessions' scratch directories live (see
 /// [`crate::SCRATCH_WORKSPACE`]): `RUMU_HOME/scratch` once loaded, a
 /// directory under the system temp dir until then.
 #[derive(Clone)]
 pub struct Workspaces {
-    inner: Arc<RwLock<Registry>>,
+    inner: Arc<RwLock<ProjectWorkspaces>>,
     listeners: Arc<RwLock<Vec<Listener>>>,
     scratch: PathBuf,
 }
 
 impl Default for Workspaces {
     fn default() -> Self {
-        Self::new(Vec::new())
+        Self::new(ProjectWorkspaces::new())
     }
 }
 
 type Listener = Box<dyn Fn() + Send + Sync>;
-
-#[derive(Debug, Clone, Default)]
-struct Registry {
-    list: Vec<Workspace>,
-    projects: ProjectWorkspaces,
-}
 
 impl std::fmt::Debug for Workspaces {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -157,14 +149,9 @@ impl std::fmt::Debug for Workspaces {
 }
 
 impl Workspaces {
-    pub fn new(list: Vec<Workspace>) -> Self {
-        Self::with_projects(list, ProjectWorkspaces::new())
-    }
-
-    pub fn with_projects(mut list: Vec<Workspace>, projects: ProjectWorkspaces) -> Self {
-        list.sort_by(|a, b| a.name.cmp(&b.name));
+    pub fn new(projects: ProjectWorkspaces) -> Self {
         Self {
-            inner: Arc::new(RwLock::new(Registry { list, projects })),
+            inner: Arc::new(RwLock::new(projects)),
             listeners: Arc::default(),
             scratch: std::env::temp_dir().join("rumu-scratch"),
         }
@@ -188,71 +175,88 @@ impl Workspaces {
         )
     }
 
-    /// The registered workspaces, in name order.
-    pub fn list(&self) -> Vec<Workspace> {
-        self.inner.read().unwrap().list.clone()
+    /// Every project's inline workspaces.
+    pub fn projects(&self) -> ProjectWorkspaces {
+        self.inner.read().unwrap().clone()
     }
 
-    pub fn get(&self, name: &str) -> Option<Workspace> {
+    /// The workspaces `project` mounts, in its order.
+    pub fn project(&self, project: &str) -> Vec<Workspace> {
         self.inner
             .read()
             .unwrap()
-            .list
-            .iter()
-            .find(|w| w.name == name)
-            .cloned()
-    }
-
-    /// Every project's mounted workspaces, as stored (names that left the
-    /// registry included).
-    pub fn projects(&self) -> ProjectWorkspaces {
-        self.inner.read().unwrap().projects.clone()
-    }
-
-    /// The registered workspaces `project` mounts, in its order.
-    pub fn project(&self, project: &str) -> Vec<String> {
-        let inner = self.inner.read().unwrap();
-        inner
-            .projects
             .get(project)
-            .into_iter()
-            .flatten()
-            .filter(|n| inner.list.iter().any(|w| &w.name == *n))
             .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Every workspace configured across all projects (in project/order).
+    pub fn all_workspaces(&self) -> Vec<Workspace> {
+        self.inner
+            .read()
+            .unwrap()
+            .values()
+            .flat_map(|list| list.iter().cloned())
             .collect()
     }
 
-    /// Call `f` after every change to either list.
+    /// The unique project whose workspace root is the longest prefix of
+    /// `(path, ssh)` among projects accepted by `allowed`. `None` when none
+    /// matches or two projects tie on the longest root.
+    pub fn find_project_by_path(
+        &self,
+        path: &str,
+        ssh: Option<&str>,
+        allowed: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        let target = path.trim_end_matches(['/', '\\']);
+        let inner = self.inner.read().unwrap();
+        let mut best_len: usize = 0;
+        let mut best: Option<String> = None;
+        let mut tied = false;
+        for (project_id, list) in inner.iter() {
+            if !allowed(project_id) {
+                continue;
+            }
+            for ws in list {
+                if ws.ssh.as_deref() != ssh {
+                    continue;
+                }
+                let root = ws.root.as_str().trim_end_matches(['/', '\\']);
+                if root.is_empty() {
+                    continue;
+                }
+                let matches = target == root
+                    || target
+                        .strip_prefix(root)
+                        .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('\\'));
+                if !matches {
+                    continue;
+                }
+                let len = root.len();
+                if len > best_len {
+                    best_len = len;
+                    best = Some(project_id.clone());
+                    tied = false;
+                } else if len == best_len && best.as_deref() != Some(project_id.as_str()) {
+                    tied = true;
+                }
+            }
+        }
+        if tied { None } else { best }
+    }
+
+    /// Call `f` after every change.
     pub fn on_change(&self, f: impl Fn() + Send + Sync + 'static) {
         self.listeners.write().unwrap().push(Box::new(f));
     }
 
-    /// Replace the workspace list through `change`, under the write lock;
-    /// nothing changes when it fails (so a failed save leaves the old list).
-    pub fn update<E>(
+    /// Replace the project workspace map through `change`, under the write
+    /// lock; nothing changes when it fails.
+    pub fn update_projects<E>(
         &self,
-        change: impl FnOnce(&mut Vec<Workspace>) -> Result<(), E>,
+        change: impl FnOnce(&mut ProjectWorkspaces) -> Result<(), E>,
     ) -> Result<(), E> {
-        self.update_all(|reg| {
-            change(&mut reg.list)?;
-            reg.list.sort_by(|a, b| a.name.cmp(&b.name));
-            Ok(())
-        })
-    }
-
-    /// Replace both lists through `change`, as [`update`](Self::update).
-    pub fn update_both<E>(
-        &self,
-        change: impl FnOnce(&mut Vec<Workspace>, &mut ProjectWorkspaces) -> Result<(), E>,
-    ) -> Result<(), E> {
-        self.update_all(|reg| {
-            change(&mut reg.list, &mut reg.projects)?;
-            reg.list.sort_by(|a, b| a.name.cmp(&b.name));
-            Ok(())
-        })
-    }
-
-    fn update_all<E>(&self, change: impl FnOnce(&mut Registry) -> Result<(), E>) -> Result<(), E> {
         {
             let mut guard = self.inner.write().unwrap();
             let mut next = guard.clone();

@@ -429,7 +429,7 @@ impl Plugin for TestPlugin {
                     .unwrap_or_default()
                     .to_owned();
                 return Ok(
-                    ToolOutput::ok("set").with_effect(Content::marker(&WorkspaceUse { name }))
+                    ToolOutput::ok("set").with_effect(Content::marker(&WorkspaceUse::named(name)))
                 );
             }
             // Emulates the `code` plugin's agent fan-out: each agent call runs
@@ -632,35 +632,25 @@ async fn setup(
 }
 
 fn project(name: &str, root: &str) -> Workspaces {
-    Workspaces::new(vec![Workspace {
-        name: name.into(),
-        ssh: None,
-        root: root.into(),
-        read_only: false,
-    }])
+    registry_with(&[(name, root)], "proj-deck", &[name])
 }
 
-/// A registry of `workspaces` (`name`, `root`) in which the project deck
-/// `deck` mounts `mounts`, in order.
+/// A registry in which the project deck `deck` mounts `mounts` (resolved
+/// against `workspaces` `(name, root)`), in order.
 fn registry_with(workspaces: &[(&str, &str)], deck: &str, mounts: &[&str]) -> Workspaces {
-    let registry = Workspaces::new(
-        workspaces
-            .iter()
-            .map(|(name, root)| Workspace {
-                name: (*name).into(),
-                ssh: None,
-                root: (*root).into(),
-                read_only: false,
-            })
-            .collect(),
-    );
-    registry
-        .update_both(|_, projects| {
-            projects.insert(deck.into(), mounts.iter().map(|n| (*n).into()).collect());
-            Ok::<_, ()>(())
+    let list: Vec<Workspace> = mounts
+        .iter()
+        .filter_map(|m| workspaces.iter().find(|(n, _)| n == m))
+        .map(|(name, root)| Workspace {
+            name: (*name).into(),
+            ssh: None,
+            root: (*root).into(),
+            read_only: false,
         })
-        .unwrap();
-    registry
+        .collect();
+    let mut projects = rumu_core::ProjectWorkspaces::new();
+    projects.insert(deck.into(), list);
+    Workspaces::new(projects)
 }
 
 fn project_mount(deck: &str) -> CardMount {
@@ -1759,9 +1749,7 @@ async fn tool_progress_is_pushed() {
         noop_hooks(),
         Arc::new(|_name, _args, cx| {
             cx.progress(Progress::Append("one".into()));
-            cx.progress(Progress::Data(Tagged::new(&WorkspaceUse {
-                name: "prog".into(),
-            })));
+            cx.progress(Progress::Data(Tagged::new(&WorkspaceUse::named("prog"))));
             ToolOutput::ok("done")
         }),
     ));
@@ -2266,7 +2254,7 @@ async fn agent_unknown_workspace_errors_without_a_branch() {
         noop_hooks(),
         noop_tools(),
     ));
-    let (kernel, _llm, session, branch) = setup_with_workspaces(
+    let (kernel, _llm, session, branch) = setup_in_project(
         vec![plugin],
         vec![
             LlmResponse::calls(vec![ToolCall::new(
@@ -2277,6 +2265,7 @@ async fn agent_unknown_workspace_errors_without_a_branch() {
             LlmResponse::text("done"),
         ],
         cat,
+        "proj-deck",
     )
     .await;
 
@@ -2299,20 +2288,11 @@ async fn agent_unknown_workspace_errors_without_a_branch() {
 /// the parent's workspaces (a `proj`-only list here).
 #[tokio::test]
 async fn agent_workspaces_narrow_the_child_state() {
-    let cat = Workspaces::new(vec![
-        Workspace {
-            name: "proj".into(),
-            ssh: None,
-            root: "/tmp/proj".into(),
-            read_only: false,
-        },
-        Workspace {
-            name: "other".into(),
-            ssh: None,
-            root: "/tmp/other".into(),
-            read_only: false,
-        },
-    ]);
+    let cat = registry_with(
+        &[("proj", "/tmp/proj"), ("other", "/tmp/other")],
+        "proj-deck",
+        &["proj", "other"],
+    );
     let plugin = Arc::new(plugin_with(
         "branch",
         &["agent"],
@@ -2320,7 +2300,7 @@ async fn agent_workspaces_narrow_the_child_state() {
         noop_hooks(),
         noop_tools(),
     ));
-    let (kernel, _llm, session, branch) = setup_with_workspaces(
+    let (kernel, _llm, session, branch) = setup_in_project(
         vec![plugin],
         vec![
             LlmResponse::calls(vec![ToolCall::new(
@@ -2347,6 +2327,7 @@ async fn agent_workspaces_narrow_the_child_state() {
             LlmResponse::text("parent two done"),
         ],
         cat,
+        "proj-deck",
     )
     .await;
     run_turn_on(&kernel, &branch, "go").await;
@@ -2372,12 +2353,8 @@ async fn agent_workspaces_narrow_the_child_state() {
             "{task}"
         );
         assert_eq!(cstate.restrict.as_deref(), Some(&["proj".to_owned()][..]));
-        // Outside any project the (now narrower) default is `@scratch`.
-        assert_eq!(
-            cstate.default_workspace.as_deref(),
-            Some(SCRATCH_WORKSPACE),
-            "{task}"
-        );
+        // Inside the project, the narrowed default is `proj`.
+        assert_eq!(cstate.default_workspace.as_deref(), Some("proj"), "{task}");
     }
 }
 
@@ -2587,40 +2564,39 @@ fn workspace_names(st: &PathState) -> Vec<&str> {
 
 /// Every registered workspace is addressable from any session. A project's
 /// mounted list is the subset its deck names, in the deck's order (names
-/// that left the registry drop out), and its first is the default.
+/// Outside a project only `@scratch` is present; inside a project its inline
+/// workspaces are addressable in order, with the first as the default.
 #[tokio::test]
-async fn every_workspace_is_addressable_and_the_project_mounts_its_own() {
+async fn project_owns_its_inline_workspaces() {
     let registry = registry_with(
         &[("app", "/s/app"), ("lib", "/l/lib"), ("proj", "/p/proj")],
         "proj-deck",
-        &["proj", "ghost", "lib"],
+        &["proj", "lib"],
     );
     let (kernel, _llm) = kernel_with(vec![], vec![], registry);
 
-    // Outside a project: the whole registry is addressable, none is mounted,
-    // `@scratch` is the default.
+    // Outside a project: only `@scratch` is present and is the default.
     let (s, _) = kernel.create_session("assistant".into()).await.unwrap();
     let (_, st) = kernel.branch_path(&s.main_branch).unwrap();
-    assert_eq!(workspace_names(&st), ["app", "lib", "proj", "@scratch"]);
+    assert_eq!(workspace_names(&st), ["@scratch"]);
     assert!(st.mounted.is_empty() && st.project().is_none());
     assert_eq!(st.default_workspace.as_deref(), Some(SCRATCH_WORKSPACE));
     assert_eq!(s.project, None);
 
-    // In a project: its registered mounts, in its order, first is default.
-    // `ghost` is mounted but unregistered, so it is not addressable.
+    // In a project: its inline workspaces in order, first is default.
     let (kernel, _llm, _s, branch) = setup_in_project(
         vec![],
         vec![],
         registry_with(
             &[("app", "/s/app"), ("lib", "/l/lib"), ("proj", "/p/proj")],
             "proj-deck",
-            &["proj", "ghost", "lib"],
+            &["proj", "lib"],
         ),
         "proj-deck",
     )
     .await;
     let (_, st) = kernel.branch_path(&branch).unwrap();
-    assert_eq!(workspace_names(&st), ["app", "lib", "proj", "@scratch"]);
+    assert_eq!(workspace_names(&st), ["proj", "lib", "@scratch"]);
     assert_eq!(st.mounted, ["proj", "lib"]);
     assert_eq!(st.project(), Some("proj-deck"));
     assert_eq!(st.default_workspace.as_deref(), Some("proj"));
@@ -2639,14 +2615,24 @@ async fn registry_changes_are_pushed_with_projects() {
 
     let mut rx = kernel.tap_pushes();
     registry
-        .update_both(|list, projects| {
-            list.push(Workspace {
-                name: "lib".into(),
-                ssh: None,
-                root: "/l/lib".into(),
-                read_only: false,
-            });
-            projects.insert("proj-deck".into(), vec!["lib".into(), "app".into()]);
+        .update_projects(|projects| {
+            projects.insert(
+                "proj-deck".into(),
+                vec![
+                    Workspace {
+                        name: "lib".into(),
+                        ssh: None,
+                        root: "/l/lib".into(),
+                        read_only: false,
+                    },
+                    Workspace {
+                        name: "app".into(),
+                        ssh: None,
+                        root: "/s/app".into(),
+                        read_only: false,
+                    },
+                ],
+            );
             Ok::<_, ()>(())
         })
         .unwrap();
@@ -2657,16 +2643,12 @@ async fn registry_changes_are_pushed_with_projects() {
             break v;
         }
     };
-    assert_eq!(push["params"]["workspaces"][0]["name"], "app");
-    assert_eq!(push["params"]["workspaces"][1]["name"], "lib");
-    assert_eq!(
-        push["params"]["projects"]["proj-deck"],
-        json!(["lib", "app"])
-    );
+    assert_eq!(push["params"]["projects"]["proj-deck"][0]["name"], "lib");
+    assert_eq!(push["params"]["projects"]["proj-deck"][1]["name"], "app");
 
-    // The running branch sees the new registry and the reordered mounts.
+    // The running branch sees the updated inline workspaces and order.
     let (_, st) = kernel.branch_path(&branch).unwrap();
-    assert_eq!(workspace_names(&st), ["app", "lib", "@scratch"]);
+    assert_eq!(workspace_names(&st), ["lib", "app", "@scratch"]);
     assert_eq!(st.mounted, ["lib", "app"]);
     assert_eq!(st.default_workspace.as_deref(), Some("lib"));
 }
@@ -2681,8 +2663,16 @@ async fn move_project_records_notes_and_the_default_moved() {
         &["proj", "app"],
     );
     registry
-        .update_both(|_, projects| {
-            projects.insert("other".into(), vec!["app".into()]);
+        .update_projects(|projects| {
+            projects.insert(
+                "other".into(),
+                vec![Workspace {
+                    name: "app".into(),
+                    ssh: None,
+                    root: "/s/app".into(),
+                    read_only: false,
+                }],
+            );
             projects.insert("empty".into(), Vec::new());
             Ok::<_, ()>(())
         })
@@ -3154,12 +3144,16 @@ async fn results_name_the_workspace_addressed() {
         noop_hooks(),
         tools,
     ));
-    let (kernel, _llm, _session, branch) = setup_with_workspaces(
+    let (kernel, _llm, _session, branch) = setup_in_project(
         vec![plugin],
         vec![
             LlmResponse::calls(vec![
                 ToolCall::new("c1", "read", json!({ "path": "proj:src/a.rs" })),
-                ToolCall::new("c2", "bash", json!({ "command": "ls" })),
+                ToolCall::new(
+                    "c2",
+                    "bash",
+                    json!({ "command": "ls", "workspace": "@scratch" }),
+                ),
                 ToolCall::new("c3", "write", json!({ "path": "b.rs", "content": "" })),
                 ToolCall::new(
                     "c4",
@@ -3170,6 +3164,7 @@ async fn results_name_the_workspace_addressed() {
             LlmResponse::text("done"),
         ],
         project("proj", "/p"),
+        "proj-deck",
     )
     .await;
     let mut rx = kernel.tap_pushes();
@@ -3191,7 +3186,7 @@ async fn results_name_the_workspace_addressed() {
     assert_eq!(target("c1").unwrap().ws, "proj");
     assert_eq!(target("c2").unwrap().ws, SCRATCH_WORKSPACE);
     assert_eq!(data("c3").unwrap().tag, rumu_core::FILE_PATCH_TAG);
-    assert_eq!(target("c4.1").unwrap().ws, SCRATCH_WORKSPACE);
+    assert_eq!(target("c4.1").unwrap().ws, "proj");
     assert!(target("c4").is_none(), "`code` addresses no workspace");
 }
 

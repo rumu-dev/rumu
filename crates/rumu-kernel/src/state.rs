@@ -1,17 +1,19 @@
 //! `state = f(path)`: deriving [`PathState`] by folding the root→head path,
-//! then merging in the workspace registry.
+//! then merging in the project's inline workspaces.
 
 use rumu_core::{
-    CardMount, CardUnmount, ModelReset, ModelUse, Node, NodeBody, PathState, RUMU_WORKSPACE,
-    SCRATCH_WORKSPACE, SessionId, SessionRoot, WorkspaceSet, WorkspaceUse, Workspaces,
+    CardMount, CardUnmount, ModelReset, ModelUse, Node, NodeBody, PathState, ProjectDeclined,
+    RUMU_WORKSPACE, SCRATCH_WORKSPACE, SessionId, SessionRoot, Workspace, WorkspaceSet,
+    WorkspaceUse, Workspaces,
 };
 
 /// Fold nodes (root → head, in order) into the derived path state.
 ///
 /// This is the pure node-derived half: it yields the mount table (and with
-/// it the project), the raw last `workspace.use` marker and a sub-agent's
-/// restriction. `workspaces` and `mounted` stay empty; the kernel fills them
-/// from the registry with [`merge_workspaces`].
+/// it the project), the raw last `workspace.use` marker (including any
+/// ad-hoc `cwd`) and a sub-agent's restriction. `workspaces` and `mounted`
+/// stay empty; the kernel fills them from the project's inline list with
+/// [`merge_workspaces`].
 pub fn derive_state(nodes: &[Node]) -> PathState {
     let mut st = PathState::default();
     for n in nodes {
@@ -20,29 +22,45 @@ pub fn derive_state(nodes: &[Node]) -> PathState {
     st
 }
 
-/// Merge the node-derived state with the registry: every registered
-/// workspace is addressable (or those a restriction names), then the
-/// session's `@scratch`; the project's list among them is mounted, and the
-/// default resolves marker → the project's first → `@scratch`.
+/// Merge the node-derived state with the project's inline workspaces:
+/// the project's workspaces plus any branch-level ad-hoc `cwd` (narrowed by
+/// a sub-agent's `restrict`, which may also name absolute local roots), then
+/// the session's `@scratch`. The default resolves marker → the project's
+/// first → `@scratch`.
 pub fn merge_workspaces(
     mut st: PathState,
     registry: &Workspaces,
     session: &SessionId,
 ) -> PathState {
-    st.workspaces = registry
-        .list()
-        .into_iter()
-        .filter(|w| {
-            st.restrict
-                .as_ref()
-                .is_none_or(|names| names.contains(&w.name))
-        })
-        .chain([registry.scratch(session)])
-        .collect();
-    st.mounted = st
+    let project_ws = st
         .project()
         .map(|p| registry.project(p))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let project_names: Vec<String> = project_ws.iter().map(|w| w.name.clone()).collect();
+    let mut list = project_ws;
+    if let Some(ad_hoc) = st.ad_hoc_workspace.clone() {
+        list.retain(|w| w.name != ad_hoc.name);
+        list.push(ad_hoc);
+    }
+    if let Some(allowed) = &st.restrict {
+        let mut filtered: Vec<Workspace> = list
+            .into_iter()
+            .filter(|w| allowed.iter().any(|a| a == &w.name || a == w.root.as_str()))
+            .collect();
+        // Absolute paths in `restrict` that are not already in the project's
+        // workspaces become ad-hoc entries (future sandbox roots).
+        for entry in allowed {
+            if !is_abs_path(entry) || filtered.iter().any(|w| w.root.as_str() == entry) {
+                continue;
+            }
+            let name = unique_scope_name(entry, &filtered);
+            filtered.push(Workspace::new(name, None, entry.clone(), false));
+        }
+        list = filtered;
+    }
+    list.push(registry.scratch(session));
+    st.workspaces = list;
+    st.mounted = project_names
         .into_iter()
         .filter(|n| st.workspaces.iter().any(|w| &w.name == n))
         .collect();
@@ -54,6 +72,47 @@ pub fn merge_workspaces(
         .or_else(|| st.mounted.first().cloned())
         .or_else(|| Some(SCRATCH_WORKSPACE.to_owned()));
     st
+}
+
+fn is_abs_path(s: &str) -> bool {
+    s.starts_with('/')
+        || (s.len() >= 3
+            && s.as_bytes()[0].is_ascii_alphabetic()
+            && s.as_bytes()[1] == b':'
+            && matches!(s.as_bytes()[2], b'\\' | b'/'))
+}
+
+fn unique_scope_name(root: &str, existing: &[Workspace]) -> String {
+    let base = std::path::Path::new(root)
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let clean: String = base
+        .chars()
+        .map(|c| {
+            let c = c.to_ascii_lowercase();
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '.') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let base = if rumu_core::valid_workspace_name(&clean) {
+        clean
+    } else {
+        "dir".to_owned()
+    };
+    (1..)
+        .map(|i| {
+            if i == 1 {
+                base.clone()
+            } else {
+                format!("{base}-{i}")
+            }
+        })
+        .find(|n| existing.iter().all(|w| &w.name != n))
+        .expect("some suffix is free")
 }
 
 /// Is `body` a mount or unmount marker (which may change its branch's
@@ -84,6 +143,7 @@ fn fold_node(st: &mut PathState, body: &NodeBody) {
     // before it: the new project's own default applies.
     if st.project_mount() != project.as_ref() {
         st.default_workspace = None;
+        st.ad_hoc_workspace = None;
     }
 }
 
@@ -93,9 +153,16 @@ fn fold_marker(st: &mut PathState, content: &rumu_core::Content) {
     } else if content.decode::<ModelReset>().is_some() {
         st.model = None;
     } else if let Some(use_) = content.decode::<WorkspaceUse>() {
+        if let Some(root) = use_.root {
+            st.ad_hoc_workspace = Some(Workspace::new(use_.name.clone(), use_.ssh, root, false));
+        } else {
+            st.ad_hoc_workspace = None;
+        }
         st.default_workspace = Some(use_.name);
     } else if let Some(set) = content.decode::<WorkspaceSet>() {
         st.restrict = Some(set.names);
+    } else if content.decode::<ProjectDeclined>().is_some() {
+        st.auto_project_disabled = true;
     } else if let Some(root) = content.decode::<SessionRoot>() {
         st.assistant = root.assistant.clone();
         // The session's own deck is always at `/cards/self`.
@@ -170,11 +237,11 @@ mod tests {
             // The latest `workspace.use` marker is the default.
             node(NodeBody::Note {
                 source: "system".into(),
-                content: rumu_core::Content::marker(&rumu_core::WorkspaceUse { name: "a".into() }),
+                content: rumu_core::Content::marker(&WorkspaceUse::named("a")),
             }),
             node(NodeBody::Note {
                 source: "system".into(),
-                content: rumu_core::Content::marker(&rumu_core::WorkspaceUse { name: "b".into() }),
+                content: rumu_core::Content::marker(&WorkspaceUse::named("b")),
             }),
         ];
 
@@ -194,7 +261,14 @@ mod tests {
     fn use_(name: &str) -> Node {
         node(NodeBody::Note {
             source: "system".into(),
-            content: rumu_core::Content::marker(&WorkspaceUse { name: name.into() }),
+            content: rumu_core::Content::marker(&WorkspaceUse::named(name)),
+        })
+    }
+
+    fn use_dir(root: &str) -> Node {
+        node(NodeBody::Note {
+            source: "system".into(),
+            content: rumu_core::Content::marker(&WorkspaceUse::ad_hoc(root, None)),
         })
     }
 
@@ -221,29 +295,33 @@ mod tests {
     }
 
     fn registry() -> Workspaces {
-        let registry = Workspaces::new(vec![ws("a", "/a"), ws("b", "/b"), ws("c", "/c")]);
-        registry
-            .update_both(|_, projects| {
-                projects.insert("p".into(), vec!["b".into(), "ghost".into(), "a".into()]);
-                Ok::<_, ()>(())
-            })
-            .unwrap();
-        registry
+        let mut projects = rumu_core::ProjectWorkspaces::new();
+        projects.insert("p".into(), vec![ws("b", "/b"), ws("a", "/a")]);
+        Workspaces::new(projects)
     }
 
     #[test]
-    fn every_workspace_is_addressable_and_the_project_mounts_its_own() {
+    fn project_workspaces_and_ad_hoc_cwd() {
         let registry = registry();
 
-        // No project: every workspace is addressable, none is mounted, and
-        // `@scratch` is the default.
+        // No project: only `@scratch` is present and is the default.
         let merged = merge_workspaces(derive_state(&[root(vec![])]), &registry, &SessionId::new());
-        assert_eq!(names(&merged), ["a", "b", "c", "@scratch"]);
+        assert_eq!(names(&merged), ["@scratch"]);
         assert!(merged.mounted.is_empty() && merged.project().is_none());
         assert_eq!(merged.default_workspace.as_deref(), Some("@scratch"));
 
-        // A project from the root mounts its registered workspaces in its
-        // order; the first is the default.
+        // Ad-hoc working directory on a projectless session becomes `cwd` and default.
+        let merged = merge_workspaces(
+            derive_state(&[root(vec![]), use_dir("/tmp/work")]),
+            &registry,
+            &SessionId::new(),
+        );
+        assert_eq!(names(&merged), ["cwd", "@scratch"]);
+        assert_eq!(merged.default_workspace.as_deref(), Some("cwd"));
+        assert_eq!(merged.workspaces[0].root.as_str(), "/tmp/work");
+
+        // A project from the root mounts its inline workspaces in order;
+        // the first is the default.
         let merged = merge_workspaces(
             derive_state(&[root(vec![project("p")])]),
             &registry,
@@ -251,44 +329,35 @@ mod tests {
         );
         assert_eq!(merged.project(), Some("p"));
         assert_eq!(merged.mounted, ["b", "a"]);
+        assert_eq!(names(&merged), ["b", "a", "@scratch"]);
         assert_eq!(merged.default_workspace.as_deref(), Some("b"));
 
-        // A marker default wins when it is addressable, mounted or not.
+        // A marker default wins when it is addressable.
         let merged = merge_workspaces(
-            derive_state(&[root(vec![project("p")]), use_("c")]),
+            derive_state(&[root(vec![project("p")]), use_("a")]),
             &registry,
             &SessionId::new(),
         );
-        assert_eq!(merged.default_workspace.as_deref(), Some("c"));
+        assert_eq!(merged.default_workspace.as_deref(), Some("a"));
 
-        // Moving in and out of a project follows the mount markers.
-        let moved = derive_state(&[root(vec![]), marker(&project("p"))]);
-        assert_eq!(moved.project(), Some("p"));
-        let left = derive_state(&[
-            root(vec![project("p")]),
-            marker(&CardUnmount {
-                at: "/cards/p".into(),
-            }),
-        ]);
-        assert!(left.project().is_none());
-
-        // Entering or leaving a project drops the `workspace.use` before it;
-        // one after it stays.
+        // Entering or leaving a project drops the `workspace.use` (and ad-hoc
+        // cwd) before it; one after it stays.
         let st =
             |nodes: &[Node]| merge_workspaces(derive_state(nodes), &registry, &SessionId::new());
-        let entered = st(&[root(vec![]), use_("c"), marker(&project("p"))]);
+        let entered = st(&[root(vec![]), use_dir("/tmp/work"), marker(&project("p"))]);
         assert_eq!(entered.default_workspace.as_deref(), Some("b"));
+        assert_eq!(names(&entered), ["b", "a", "@scratch"]);
         let left = st(&[
             root(vec![project("p")]),
-            use_("c"),
+            use_("a"),
             marker(&CardUnmount {
                 at: "/cards/p".into(),
             }),
         ]);
         assert_eq!(left.default_workspace.as_deref(), Some(SCRATCH_WORKSPACE));
         let borrowed = CardMount::new("q", "/cards/q", false);
-        let kept = st(&[root(vec![project("p")]), use_("c"), marker(&borrowed)]);
-        assert_eq!(kept.default_workspace.as_deref(), Some("c"));
+        let kept = st(&[root(vec![project("p")]), use_("a"), marker(&borrowed)]);
+        assert_eq!(kept.default_workspace.as_deref(), Some("a"));
     }
 
     #[test]
@@ -349,10 +418,11 @@ mod tests {
         let session = SessionId::new();
         let registry = registry().with_scratch(std::path::PathBuf::from("/scratch"));
 
-        // A restriction makes it the only registered workspace plus
+        // A restriction naming an absolute path synthesizes an entry plus
         // `@scratch`, whose root is the session's own directory.
-        let merged = merge_workspaces(derive_state(&[set(&["a"])]), &registry, &session);
-        assert_eq!(names(&merged), ["a", "@scratch"]);
+        let merged = merge_workspaces(derive_state(&[set(&["/opt/box"])]), &registry, &session);
+        assert_eq!(names(&merged), ["box", "@scratch"]);
+        assert_eq!(merged.workspaces[0].root.as_str(), "/opt/box");
         let scratch = merged.workspaces.last().expect("`@scratch` is last");
         assert_eq!(scratch.name, SCRATCH_WORKSPACE);
         assert_eq!(scratch.root.as_str(), format!("/scratch/{session}"));

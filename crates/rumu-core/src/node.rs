@@ -644,11 +644,37 @@ impl Structured for Artifact {
     const V: u32 = 1;
 }
 
-/// Payload of the `workspace.use` marker (v1).
+/// Payload of the `workspace.use` marker (v1). Either names a workspace of
+/// the branch (`root: None`), or binds an ad-hoc working directory on this
+/// branch (`root: Some(...)`, `name: "cwd"`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[ts(export)]
 pub struct WorkspaceUse {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ssh: Option<String>,
+}
+
+impl WorkspaceUse {
+    pub fn named(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            root: None,
+            ssh: None,
+        }
+    }
+
+    pub fn ad_hoc(root: impl Into<String>, ssh: Option<String>) -> Self {
+        Self {
+            name: "cwd".into(),
+            root: Some(root.into()),
+            ssh,
+        }
+    }
 }
 
 impl Structured for WorkspaceUse {
@@ -745,6 +771,11 @@ pub struct CardMount {
     /// not one it only borrows). A path has at most one: moving to another
     /// project unmounts the old one first.
     pub project: bool,
+    /// True when the session entered this project automatically (by path or
+    /// model inference) rather than by explicit user choice; the UI offers a
+    /// one-click undo that declines further auto-attachment on this branch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
 }
 
 impl CardMount {
@@ -753,6 +784,16 @@ impl CardMount {
             deck: deck.into(),
             at: at.into(),
             project,
+            auto: false,
+        }
+    }
+
+    pub fn auto_project(deck: impl Into<String>, at: impl Into<String>) -> Self {
+        Self {
+            deck: deck.into(),
+            at: at.into(),
+            project: true,
+            auto: true,
         }
     }
 }
@@ -761,19 +802,26 @@ impl CardMount {
 /// a mount there stored without `project` is the project.
 const LEGACY_PROJECT_MOUNT: &str = "/cards/project";
 
-/// [`CardMount`] as stored: older mounts lack `project`.
+/// [`CardMount`] as stored: older mounts lack `project` and `auto`.
 #[derive(Deserialize)]
 struct StoredMount {
     deck: String,
     at: String,
     #[serde(default)]
     project: Option<bool>,
+    #[serde(default)]
+    auto: bool,
 }
 
 impl From<StoredMount> for CardMount {
     fn from(m: StoredMount) -> Self {
         let project = m.project.unwrap_or(m.at == LEGACY_PROJECT_MOUNT);
-        Self::new(m.deck, m.at, project)
+        Self {
+            deck: m.deck,
+            at: m.at,
+            project,
+            auto: m.auto && project,
+        }
     }
 }
 
@@ -790,6 +838,18 @@ pub struct CardUnmount {
 
 impl Structured for CardUnmount {
     const TAG: &'static str = "card.unmount";
+    const V: u32 = 1;
+}
+
+/// Payload of a `project.declined` marker (v1): the user undid an automatic
+/// project attachment on this branch, so it stays out of automatic project
+/// attachment from here on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub struct ProjectDeclined {}
+
+impl Structured for ProjectDeclined {
+    const TAG: &'static str = "project.declined";
     const V: u32 = 1;
 }
 
@@ -1096,6 +1156,15 @@ pub struct PathState {
     /// on the assistant's model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<crate::ModelUse>,
+    /// An ad-hoc working directory set on this branch by a `workspace.use`
+    /// marker carrying a `root` (cleared on project change).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ad_hoc_workspace: Option<Workspace>,
+    /// True after a `project.declined` marker: automatic project attachment
+    /// stays off on this branch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_project_disabled: bool,
 }
 
 impl PathState {

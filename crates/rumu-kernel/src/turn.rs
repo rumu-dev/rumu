@@ -1278,10 +1278,23 @@ impl Kernel {
                     natural.default_workspace.as_ref() != Some(n)
                         && (n == RUMU_WORKSPACE || natural.workspaces.iter().any(|w| &w.name == n))
                 });
-                if let Some(name) = keep {
+                if let Some(ad_hoc) = parent_state.ad_hoc_workspace.as_ref().filter(|w| {
+                    parent_state.default_workspace.as_deref() == Some(w.name.as_str())
+                        && natural.restrict.as_ref().is_none_or(|allowed| {
+                            allowed.iter().any(|a| a == &w.name || a == w.root.as_str())
+                        })
+                }) {
                     initial.push(NodeBody::Note {
                         source: SYSTEM_SOURCE.into(),
-                        content: Content::marker(&WorkspaceUse { name }),
+                        content: Content::marker(&WorkspaceUse::ad_hoc(
+                            ad_hoc.root.as_str(),
+                            ad_hoc.ssh.clone(),
+                        )),
+                    });
+                } else if let Some(name) = keep {
+                    initial.push(NodeBody::Note {
+                        source: SYSTEM_SOURCE.into(),
+                        content: Content::marker(&WorkspaceUse::named(name)),
                     });
                 }
                 // The child runs on the model it asked for, else the parent's.

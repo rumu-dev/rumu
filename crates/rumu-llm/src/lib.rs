@@ -1521,7 +1521,7 @@ mod tests {
             // An empty-text note is a marker: never projected.
             node(NodeBody::Note {
                 source: "system".into(),
-                content: rumu_core::Content::marker(&rumu_core::WorkspaceUse { name: "x".into() }),
+                content: rumu_core::Content::marker(&rumu_core::WorkspaceUse::named("x")),
             }),
             node(NodeBody::Note {
                 source: "memory".into(),
@@ -2298,7 +2298,7 @@ mod tests {
             // A marker inside the batch projects nothing and splits nothing.
             node(NodeBody::Note {
                 source: "system".into(),
-                content: rumu_core::Content::marker(&rumu_core::WorkspaceUse { name: "x".into() }),
+                content: rumu_core::Content::marker(&rumu_core::WorkspaceUse::named("x")),
             }),
             result("c2"),
             node(NodeBody::Note {

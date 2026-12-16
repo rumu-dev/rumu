@@ -623,7 +623,7 @@ pub struct MachineInfo {
 /// The ws protocol: raised on a change an older web or server cannot take
 /// (a renamed or removed method or field). `ping` answers it, so a web can
 /// tell whether it speaks another machine's.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 
 /// `settings.get`.
 #[derive(Debug, Clone, Serialize, ts_rs::TS)]

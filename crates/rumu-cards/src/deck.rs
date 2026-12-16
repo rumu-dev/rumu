@@ -180,8 +180,6 @@ pub enum Action {
     Link,
     /// Create a project deck (no target deck: grants name `*`).
     Create,
-    /// Change a registered workspace (the target is its name).
-    Workspace,
     /// Change a deck's configuration (`deck.yaml`, its grants aside: those
     /// always ask). Unlike the others, not implied for the assistant's own
     /// deck: its MCP servers are tools it would give itself.
@@ -760,7 +758,7 @@ impl Decks {
             Action::Ask => self
                 .get(to)
                 .is_some_and(|d| d.meta.allow_ask.iter().any(|a| a == from)),
-            Action::Link | Action::Create | Action::Workspace | Action::Configure => false,
+            Action::Link | Action::Create | Action::Configure => false,
         };
         configured
             || self.session_grants.lock().unwrap().contains(&(
@@ -1009,6 +1007,8 @@ pub fn open_deck(home: &Path, name: &str) -> Result<Option<Deck>> {
 }
 
 /// `grants.json`: empty when missing, `Err` when present but unreadable.
+/// Unknown action names from older versions (such as `workspace`) are
+/// skipped rather than invalidating the rest of the file.
 fn read_grants(path: &Path) -> std::result::Result<Grants, ()> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -1018,9 +1018,17 @@ fn read_grants(path: &Path) -> std::result::Result<Grants, ()> {
             return Err(());
         }
     };
-    serde_json::from_str(&text).map_err(|e| {
-        warn!(path = %path.display(), error = %e, "the grants file does not parse; it grants nothing");
-    })
+    let raw: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> = serde_json::from_str(&text)
+        .map_err(|e| {
+            warn!(path = %path.display(), error = %e, "the grants file does not parse; it grants nothing");
+        })?;
+    let mut grants = Grants::default();
+    for (k, v) in raw {
+        if let Ok(action) = serde_json::from_value::<Action>(serde_json::Value::String(k)) {
+            grants.insert(action, v);
+        }
+    }
+    Ok(grants)
 }
 
 /// A deck's charter as created with it: a pinned `about.md`.

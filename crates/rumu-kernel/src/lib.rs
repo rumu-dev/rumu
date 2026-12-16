@@ -311,7 +311,7 @@ impl Kernel {
 
         // Left-out plugins are logged; the server's next `set_plugins`
         // reports them to their owner.
-        let (registry, _) = registry::Registry::build(plugins, &workspaces.list());
+        let (registry, _) = registry::Registry::build(plugins, &workspaces.all_workspaces());
 
         let (tx, _rx) = broadcast::channel(1024);
         let (post_tx, post_rx) = mpsc::unbounded_channel();
@@ -436,7 +436,6 @@ impl Kernel {
         self.push(
             "workspaces.updated",
             json!({
-                "workspaces": self.workspaces.list(),
                 "projects": self.workspaces.projects(),
             }),
         );
@@ -895,17 +894,15 @@ impl Kernel {
         Ok(())
     }
 
-    /// The user makes `name` the branch's default workspace: a
-    /// `workspace.use` marker, with `text` telling the model. Queued while a
-    /// turn runs.
+    /// Make `marker` (`workspace.use`) the branch's default workspace, with
+    /// `text` telling the model. Queued while a turn runs.
     pub async fn use_workspace(
         self: &Arc<Self>,
         branch: &BranchId,
-        name: String,
+        marker: WorkspaceUse,
         text: String,
     ) -> Result<()> {
-        self.deliver_note(branch, text, &WorkspaceUse { name })
-            .await
+        self.deliver_note(branch, text, &marker).await
     }
 
     /// Record on `branch`, which keeps the conversation, that the user

@@ -167,7 +167,7 @@ impl Kernel {
     /// the new tools, hooks and instructions; calls in flight finish on the
     /// old set. Returns the plugins left out.
     pub fn set_plugins(self: &Arc<Self>, plugins: Vec<Arc<dyn Plugin>>) -> Vec<Rejected> {
-        let (registry, rejected) = Registry::build(plugins, &self.workspaces.list());
+        let (registry, rejected) = Registry::build(plugins, &self.workspaces.all_workspaces());
         self.attach(&registry);
         *self.registry.write().unwrap() = Arc::new(registry);
         rejected
