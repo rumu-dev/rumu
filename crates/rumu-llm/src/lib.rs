@@ -171,7 +171,7 @@ impl GenaiLlm {
                 )));
             }
         }
-        for role in [Role::Title, Role::Compact] {
+        for role in [Role::Title, Role::Compact, Role::Recall] {
             if let Some(r) = config.roles.get(role) {
                 let known = split_model_ref(r).is_some_and(|(p, m)| match p {
                     ALIAS_PROVIDER => config.aliases.contains_key(m),

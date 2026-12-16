@@ -501,8 +501,7 @@ impl Cards {
 
     /// Rank the [`rankable`](Self::rankable) cards that `keep(public path,
     /// display path)` accepts against `query` by BM25F (see [`recall`]),
-    /// best first (ties by display path), at most `limit`. `recall` applies
-    /// the relevance floor; without it any positive score is a hit.
+    /// best first (ties by display path), at most `limit`.
     ///
     /// Only the query terms' postings are scored, in each deck's cached
     /// index; the corpus statistics are summed over the decks taking part.
@@ -510,7 +509,6 @@ impl Cards {
         &self,
         query: &str,
         limit: usize,
-        recall: bool,
         keep: impl Fn(&str, &str) -> bool,
     ) -> Result<Vec<Hit>> {
         let resolved = self.resolve()?;
@@ -549,7 +547,7 @@ impl Cards {
             };
             segments[at].keys[r.entry] = Some(key as u32);
         }
-        Ok(rank_segments(&segments, query, limit, recall)
+        Ok(rank_segments(&segments, query, limit)
             .into_iter()
             .map(|(key, score)| {
                 let r = rankable[key as usize];

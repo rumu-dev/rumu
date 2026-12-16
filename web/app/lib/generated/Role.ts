@@ -3,4 +3,4 @@
 /**
  * What a background job runs on, by model ref.
  */
-export type Role = "title" | "compact";
+export type Role = "title" | "compact" | "recall";

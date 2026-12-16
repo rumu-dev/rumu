@@ -176,20 +176,57 @@ fn prompt(text: &str) -> Event {
     ev
 }
 
+fn with_recall_replies(replies: &[&str]) -> std::sync::Arc<FakeRuntime> {
+    let host = FakeRuntime::arc();
+    host.recall_role
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    host.role_replies
+        .lock()
+        .unwrap()
+        .extend(replies.iter().map(|s| (*s).to_owned()));
+    host
+}
+
 #[tokio::test]
-async fn recall_inlines_the_matching_card() {
-    let home = recall_home(&[
-        (
-            "deploy",
-            "description: k8s rollout\nkeywords: [deploy, rollout]",
-            "the card body\n",
-        ),
-        ("other", "keywords: [unrelated]", "other body\n"),
-    ]);
+async fn recall_without_role_is_silent_and_keeps_catalog() {
+    let home = recall_home(&[("deploy", "description: k8s rollout", "the card body\n")]);
     let plugin = memory_plugin(home.path());
     let host = FakeRuntime::arc();
 
-    // The keyword match inlines the body; the unrelated card stays out.
+    let out = plugin
+        .on_hook("recall", &prompt("how do I deploy?"), &host.cx())
+        .await
+        .unwrap();
+    assert!(out.effects.is_empty());
+    assert!(host.role_calls.lock().unwrap().is_empty());
+
+    let cat = plugin
+        .on_hook("card-catalog", &event("llm.pre"), &host.cx())
+        .await
+        .unwrap();
+    assert_eq!(cat.effects.len(), 1);
+}
+
+#[tokio::test]
+async fn recall_selector_inlines_selected_cards_and_skips_catalog() {
+    let home = recall_home(&[
+        ("deploy", "description: k8s rollout", "the card body\n"),
+        ("other", "description: unrelated note", "other body\n"),
+    ]);
+    let plugin = memory_plugin(home.path());
+    let host = with_recall_replies(&[
+        "```json\n{\"selected\": [\"self/deploy\", \"self/missing\"]}\n```",
+        "{\"selected\": [\"self/deploy\"]}",
+    ]);
+
+    // With a recall role, the per-deck catalog is skipped.
+    let cat = plugin
+        .on_hook("card-catalog", &event("llm.pre"), &host.cx())
+        .await
+        .unwrap();
+    assert!(cat.effects.is_empty());
+
+    // The selected card is imported; nonexistent paths are ignored.
     let out = plugin
         .on_hook("recall", &prompt("how do I deploy?"), &host.cx())
         .await
@@ -199,6 +236,13 @@ async fn recall_inlines_the_matching_card() {
     let import: usage::CardImport = out.effects[0].decode().expect("card.import payload");
     assert_eq!(import.deck, crate::testutil::MAIN_DECK);
     assert_eq!(import.path, "deploy");
+
+    // The selector saw both card descriptions in its system prompt.
+    let calls = host.role_calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].1.contains("- self/deploy: k8s rollout"));
+    assert!(calls[0].1.contains("- self/other: unrelated note"));
+    drop(calls);
 
     // The same revision is not imported twice.
     host.apply_output(
@@ -212,7 +256,7 @@ async fn recall_inlines_the_matching_card() {
     assert!(out.effects.is_empty(), "{:?}", out.effects);
 
     // A card already used on the path is not imported again.
-    let host = FakeRuntime::arc();
+    let host = with_recall_replies(&["{\"selected\": [\"self/deploy\"]}"]);
     let card = deck_card(home.path(), "deploy");
     host.nodes
         .lock()
@@ -228,10 +272,11 @@ async fn recall_inlines_the_matching_card() {
 #[tokio::test]
 async fn recall_skips_bodies_over_the_budget() {
     let big = "x".repeat(RECALL_BUDGET);
-    let home = recall_home(&[("big", "title: Big\nkeywords: [deploy]", &big)]);
+    let home = recall_home(&[("big", "description: Big card", &big)]);
     let plugin = memory_plugin(home.path());
+    let host = with_recall_replies(&["{\"selected\": [\"self/big\"]}"]);
     let out = plugin
-        .on_hook("recall", &prompt("deploy"), &FakeRuntime::arc().cx())
+        .on_hook("recall", &prompt("deploy"), &host.cx())
         .await
         .unwrap();
     assert!(out.effects.is_empty(), "{:?}", out.effects);

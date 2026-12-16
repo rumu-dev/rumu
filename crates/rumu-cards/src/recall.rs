@@ -1,43 +1,28 @@
 //! BM25F ranking over an inverted [`Index`]: [`rank_segments`] scores the
 //! documents of several indexes as one corpus, and [`rank_docs`] is the
-//! one-off form over a list of [`Doc`]s. Card recall keeps one index per deck
+//! one-off form over a list of [`Doc`]s. Card search keeps one index per deck
 //! (see [`crate::cache`]) and ranks the mounted decks' together.
 //!
-//! A card's frontmatter `keywords:` (weight 3) outweigh its path (2), its
-//! description (1.5) and its body (1), so a card that names its own trigger
-//! terms is found even when its prose never repeats them. Text is tokenized
-//! into lowercase words in any alphabet and CJK bigrams (fullwidth ASCII
-//! folds to halfwidth); an `_`-joined word also emits its 2+-char parts, so
-//! `session_search` matches `session` and `search`. Documents additionally
-//! index a CJK run's single chars as overlap terms, so a one-char search
-//! query hits; those count toward neither field length nor recall — a reply
-//! like `好` must not recall every card containing the char.
-//!
-//! A card only qualifies when it matches a term rare enough to say something:
-//! from [`FLOOR_MIN_CARDS`] cards on, its score must reach [`FLOOR`] times
-//! the IDF of a term appearing in a single card. Below that the corpus is too
-//! small for IDF to be meaningful, so there is no floor. Explicit search
-//! ranks with `recall = false`: any positive score is a hit, and a term common
-//! to every document still matches.
+//! A card's path (weight 2) outweighs its description (1.5) and body (1).
+//! Text is tokenized into lowercase words in any alphabet and CJK bigrams
+//! (fullwidth ASCII folds to halfwidth); an `_`-joined word also emits its
+//! 2+-char parts, so `session_search` matches `session` and `search`.
+//! Documents additionally index a CJK run's single chars as overlap terms, so
+//! a one-char search query hits without distorting length normalization.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::Card;
 
 /// The most fields a document has.
-pub const FIELDS: usize = 4;
-/// Per-field card weights: keywords, path, description, body.
-pub const CARD_WEIGHTS: [f64; FIELDS] = [3.0, 2.0, 1.5, 1.0];
+pub const FIELDS: usize = 3;
+/// Per-field card weights: path, description, body.
+pub const CARD_WEIGHTS: [f64; FIELDS] = [2.0, 1.5, 1.0];
 /// The path field of a card document.
-pub const PATH_FIELD: usize = 1;
+pub const PATH_FIELD: usize = 0;
 /// BM25 term-frequency saturation and length normalization.
 const K1: f64 = 1.2;
 const B: f64 = 0.75;
-/// Below this many cards there is no relevance floor (IDF is too noisy).
-const FLOOR_MIN_CARDS: u64 = 16;
-/// The relevance floor, as a fraction of the IDF of a term that appears in
-/// exactly one card.
-const FLOOR: f64 = 0.7;
 
 /// Counts per field.
 type Tf = [u32; FIELDS];
@@ -74,11 +59,10 @@ impl Doc {
         doc
     }
 
-    /// A card's document: its keywords, `path`, summary and body.
+    /// A card's document: its `path`, summary and body.
     pub fn card(card: &Card, path: &str) -> Self {
-        let kw = card.keywords().join(" ");
         let desc = card.summary().unwrap_or_default();
-        let fields = [kw.as_str(), path, desc.as_str(), card.body.as_str()];
+        let fields = [path, desc.as_str(), card.body.as_str()];
         Self::new(fields.into_iter().zip(CARD_WEIGHTS), 1.0)
     }
 }
@@ -217,20 +201,9 @@ impl Segment<'_> {
 /// best first (ties by key), at most `limit`, as `(key, score)`. Document
 /// frequencies, the document count and the average field lengths are summed
 /// over the segments, so scores are those of one index over every document
-/// taking part. `recall` applies the relevance floor and drops terms found
-/// in every document.
-pub fn rank_segments(
-    segments: &[Segment<'_>],
-    query: &str,
-    limit: usize,
-    recall: bool,
-) -> Vec<(u32, f64)> {
-    // Recall ignores one-char query terms, so a reply like `好` does not
-    // recall every card containing the char; explicit search keeps them.
-    let query: BTreeSet<String> = tokens(query)
-        .into_iter()
-        .filter(|t| !recall || t.chars().count() > 1)
-        .collect();
+/// taking part.
+pub fn rank_segments(segments: &[Segment<'_>], query: &str, limit: usize) -> Vec<(u32, f64)> {
+    let query: BTreeSet<String> = tokens(query).into_iter().collect();
     let counts: Vec<u64> = segments
         .iter()
         .map(|s| s.keys.iter().flatten().count() as u64)
@@ -241,8 +214,6 @@ pub fn rank_segments(
     }
 
     // Document frequency: a term counts once per document, whatever its field.
-    // A term in every document says nothing about which one is relevant (a
-    // single-document corpus is exempt: every term would be in "every" doc).
     let df = |t: &str| -> u64 {
         segments
             .iter()
@@ -262,7 +233,7 @@ pub fn rank_segments(
     let terms: Vec<(&str, u64)> = query
         .iter()
         .map(|t| (t.as_str(), df(t)))
-        .filter(|&(_, d)| d > 0 && (!recall || d < n || n == 1))
+        .filter(|&(_, d)| d > 0)
         .collect();
     if terms.is_empty() {
         return Vec::new();
@@ -270,12 +241,6 @@ pub fn rank_segments(
     let idf = |d: u64| {
         let d = d as f64;
         (1.0 + (n as f64 - d + 0.5) / (d + 0.5)).ln()
-    };
-    // A document must match at least one rare term to be recalled.
-    let floor = if recall && n >= FLOOR_MIN_CARDS {
-        FLOOR * (1.0 + (n as f64 - 1.0 + 0.5) / (1.0 + 0.5)).ln()
-    } else {
-        0.0
     };
     let mut total = [0u64; FIELDS];
     for (s, &count) in segments.iter().zip(&counts) {
@@ -343,7 +308,7 @@ pub fn rank_segments(
     let mut hits: Vec<(u32, f64)> = scores
         .into_iter()
         .map(|(key, (score, boost))| (key, score * boost))
-        .filter(|&(_, score)| score >= floor && score > 0.0)
+        .filter(|&(_, score)| score > 0.0)
         .collect();
     hits.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     hits.truncate(limit);
@@ -353,7 +318,7 @@ pub fn rank_segments(
 /// Rank `docs` against `query` by BM25F, best first, at most `limit`, as
 /// `(index into docs, score)`. Equal scores keep the input order, so callers
 /// order `docs` by their own tie key. Weights are the first document's.
-pub fn rank_docs(docs: &[Doc], query: &str, limit: usize, recall: bool) -> Vec<(usize, f64)> {
+pub fn rank_docs(docs: &[Doc], query: &str, limit: usize) -> Vec<(usize, f64)> {
     let Some(first) = docs.first() else {
         return Vec::new();
     };
@@ -363,7 +328,7 @@ pub fn rank_docs(docs: &[Doc], query: &str, limit: usize, recall: bool) -> Vec<(
         keys: (0..docs.len() as u32).map(Some).collect(),
         shared: None,
     };
-    rank_segments(&[segment], query, limit, recall)
+    rank_segments(&[segment], query, limit)
         .into_iter()
         .map(|(key, score)| (key as usize, score))
         .collect()
@@ -476,15 +441,10 @@ mod tests {
     }
 
     /// Rank `cards` as one index, each by its own path, ties by id.
-    fn ranked<'a>(
-        cards: &'a BTreeMap<String, Card>,
-        query: &str,
-        limit: usize,
-        recall: bool,
-    ) -> Vec<Hit<'a>> {
+    fn search<'a>(cards: &'a BTreeMap<String, Card>, query: &str, limit: usize) -> Vec<Hit<'a>> {
         let list: Vec<&Card> = cards.values().collect();
         let docs: Vec<Doc> = list.iter().map(|c| Doc::card(c, &c.path)).collect();
-        rank_docs(&docs, query, limit, recall)
+        rank_docs(&docs, query, limit)
             .into_iter()
             .map(|(i, score)| Hit {
                 card: list[i],
@@ -493,43 +453,30 @@ mod tests {
             .collect()
     }
 
-    fn rank<'a>(cards: &'a BTreeMap<String, Card>, query: &str, limit: usize) -> Vec<Hit<'a>> {
-        ranked(cards, query, limit, true)
-    }
-
-    fn search<'a>(cards: &'a BTreeMap<String, Card>, query: &str, limit: usize) -> Vec<Hit<'a>> {
-        ranked(cards, query, limit, false)
-    }
-
     fn ids(hits: Vec<Hit<'_>>) -> Vec<String> {
         hits.into_iter().map(|h| h.card.path.clone()).collect()
     }
 
     #[test]
-    fn keywords_outrank_id_description_and_body() {
+    fn path_outranks_description_and_body() {
         // The same word in each field, nothing else to tilt the lengths.
         let cards = cards(&[
-            ("kw", "---\nkeywords: [deploy]\n---\nx\n"),
             ("ops/deploy", "---\n---\nx\n"),
             ("desc", "---\ndescription: deploy\n---\nx\n"),
             ("body", "---\ndescription: unrelated\n---\ndeploy\n"),
             ("none", "---\ndescription: other\n---\nx\n"),
         ]);
         assert_eq!(
-            ids(rank(&cards, "deploy", 10)),
-            ["kw", "ops/deploy", "desc", "body"]
+            ids(search(&cards, "deploy", 10)),
+            ["ops/deploy", "desc", "body"]
         );
     }
 
     #[test]
     fn cjk_runs_match_by_bigram() {
         let cards = cards(&[("proxy", "---\ndescription: 代理服务器配置\n---\n正文\n")]);
-        assert_eq!(ids(rank(&cards, "代理怎么配", 10)), ["proxy"]);
-        // Recall ignores one-char query terms: a reply like `服` or `好` must
-        // not recall every card containing the char.
-        assert!(rank(&cards, "服", 10).is_empty());
-        assert!(rank(&cards, "好", 10).is_empty());
-        // Explicit search keeps them, and documents index a run's chars.
+        assert_eq!(ids(search(&cards, "代理怎么配", 10)), ["proxy"]);
+        // Explicit search keeps single chars, and documents index a run's chars.
         assert_eq!(ids(search(&cards, "服", 10)), ["proxy"]);
     }
 
@@ -581,60 +528,26 @@ mod tests {
             ("other", "---\n---\nunrelated\n"),
         ]);
         // A `_` word also indexes its parts: `session` finds it.
-        let hits = ids(rank(&cards, "session", 10));
+        let hits = ids(search(&cards, "session", 10));
         assert!(hits.contains(&"joined".to_owned()), "{hits:?}");
         assert!(hits.contains(&"split".to_owned()), "{hits:?}");
         assert!(!hits.contains(&"other".to_owned()), "{hits:?}");
         // A `_` query also indexes its parts, so it reaches both spellings.
-        let hits = ids(rank(&cards, "session_search", 10));
+        let hits = ids(search(&cards, "session_search", 10));
         assert!(hits.contains(&"joined".to_owned()), "{hits:?}");
         assert!(hits.contains(&"split".to_owned()), "{hits:?}");
     }
 
     #[test]
-    fn the_relevance_floor_gates_on_rare_terms() {
-        // 20 cards: one mentions `rare`, the rest mention `common`.
-        let mut entries: Vec<(String, String)> = (0..20)
-            .map(|i| {
-                let body = if i == 0 { "rare" } else { "common" };
-                (format!("c{i}"), format!("---\n---\n{body}\n"))
-            })
-            .collect();
-        entries.sort();
-        let docs: BTreeMap<String, Card> = entries
-            .iter()
-            .map(|(id, text)| (id.clone(), parse_card(id, text)))
-            .collect();
-
-        // A term in 19 of 20 docs is far below the floor.
-        assert!(rank(&docs, "common", 10).is_empty());
-        // The unique term passes ...
-        assert_eq!(ids(rank(&docs, "rare", 10)), ["c0"]);
-        // ... and carries a card that also matches a common term.
-        assert_eq!(ids(rank(&docs, "rare common", 10)), ["c0"]);
-        // A smaller corpus has no floor (5 cards, a term in 2 of them).
-        let small = cards(&[
-            ("a", "---\n---\nalpha\n"),
-            ("b", "---\n---\nalpha\n"),
-            ("c", "---\n---\nbeta\n"),
-            ("d", "---\n---\ngamma\n"),
-            ("e", "---\n---\ndelta\n"),
-        ]);
-        assert_eq!(rank(&small, "alpha", 10).len(), 2);
-    }
-
-    #[test]
-    fn common_terms_and_limits() {
+    fn limits_and_empty_queries() {
         let cards = cards(&[
-            ("a", "---\nkeywords: [alpha, shared]\n---\nx\n"),
-            ("b", "---\nkeywords: [beta, shared]\n---\nx\n"),
-            ("c", "---\nkeywords: [gamma, shared]\n---\nx\n"),
+            ("a", "---\ndescription: alpha shared\n---\nx\n"),
+            ("b", "---\ndescription: beta shared\n---\nx\n"),
+            ("c", "---\ndescription: gamma shared\n---\nx\n"),
         ]);
-        // "shared" is in every card and carries no signal.
-        assert!(rank(&cards, "shared", 10).is_empty());
-        assert_eq!(ids(rank(&cards, "alpha beta", 10)), ["a", "b"]);
-        assert_eq!(rank(&cards, "alpha", 1).len(), 1);
-        assert!(rank(&cards, "", 10).is_empty());
-        assert!(rank(&cards, "!!!", 10).is_empty());
+        assert_eq!(ids(search(&cards, "alpha beta", 10)), ["a", "b"]);
+        assert_eq!(search(&cards, "alpha", 1).len(), 1);
+        assert!(search(&cards, "", 10).is_empty());
+        assert!(search(&cards, "!!!", 10).is_empty());
     }
 }

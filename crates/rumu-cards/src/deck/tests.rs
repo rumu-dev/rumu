@@ -868,19 +868,17 @@ fn cached_ranking_matches_one_index_over_the_visible_cards() {
             "k3 release",
             "x",
         ] {
-            for recall in [true, false] {
-                let want: Vec<(String, u64)> = rank_docs(&docs, query, 50, recall)
-                    .into_iter()
-                    .map(|(i, s)| (list[i].path.clone(), s.to_bits()))
-                    .collect();
-                let got: Vec<(String, u64)> = cards
-                    .rank(query, 50, recall, |_, _| true)
-                    .unwrap()
-                    .into_iter()
-                    .map(|h| (h.path, h.score.to_bits()))
-                    .collect();
-                assert_eq!(got, want, "{query} recall={recall}");
-            }
+            let want: Vec<(String, u64)> = rank_docs(&docs, query, 50)
+                .into_iter()
+                .map(|(i, s)| (list[i].path.clone(), s.to_bits()))
+                .collect();
+            let got: Vec<(String, u64)> = cards
+                .rank(query, 50, |_, _| true)
+                .unwrap()
+                .into_iter()
+                .map(|h| (h.path, h.score.to_bits()))
+                .collect();
+            assert_eq!(got, want, "{query}");
         }
     };
     check(&cards);
@@ -895,9 +893,9 @@ fn cached_ranking_matches_one_index_over_the_visible_cards() {
         )
         .unwrap();
     check(&cards);
-    assert_eq!(cards.rank("代理", 50, false, |_, _| true).unwrap().len(), 7);
+    assert_eq!(cards.rank("代理", 50, |_, _| true).unwrap().len(), 7);
     let main = decks.get(&id("main")).unwrap();
     main.remove_file("n/c3", &Author::user()).unwrap();
     check(&cards);
-    assert_eq!(cards.rank("代理", 50, false, |_, _| true).unwrap().len(), 6);
+    assert_eq!(cards.rank("代理", 50, |_, _| true).unwrap().len(), 6);
 }

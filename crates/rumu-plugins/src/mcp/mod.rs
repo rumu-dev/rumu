@@ -999,7 +999,7 @@ pub async fn search(
             )
         })
         .collect();
-    let hits = rank_docs(&docs, query, limit, false);
+    let hits = rank_docs(&docs, query, limit);
     if hits.is_empty() {
         return Ok(format!("No MCP tool matches `{query}`.").into());
     }

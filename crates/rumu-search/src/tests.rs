@@ -44,7 +44,7 @@ fn chinese_is_segmented_and_latin_lowercased() {
 }
 
 #[test]
-fn sessions_filter_tool_results_count_half_and_ties_are_newest_first() {
+fn sessions_filter_skips_tool_results_and_ties_are_newest_first() {
     let index = SessionIndex::in_memory();
     let result = NodeBody::ToolResult {
         call_id: "c".into(),
@@ -57,9 +57,9 @@ fn sessions_filter_tool_results_count_half_and_ties_are_newest_first() {
     index.upsert(&user("a", "new", 2, "deploy"), 3);
     index.upsert(&user("b", "other", 4, "deploy"), 4);
     let found = index.search("deploy", &[sid("a")], 10).unwrap();
-    assert_eq!(ids(&found), ["new", "old", "tool"]);
-    assert_eq!(found.total, 3);
-    assert_eq!(index.search("deploy", &[sid("a")], 1).unwrap().total, 3);
+    assert_eq!(ids(&found), ["new", "old"]);
+    assert_eq!(found.total, 2);
+    assert_eq!(index.search("deploy", &[sid("a")], 1).unwrap().total, 2);
     assert!(index.search("deploy", &[], 10).unwrap().hits.is_empty());
     // A marker is indexed (its id counts) but matches nothing.
     let marker = NodeBody::Note {

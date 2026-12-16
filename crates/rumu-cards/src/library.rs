@@ -215,7 +215,7 @@ pub fn search(decks: &Decks, query: &str, deck: Option<&Deck>) -> Result<Vec<Lib
     };
     let terms = recall::tokens(query);
     let mut out = Vec::new();
-    for hit in cards.rank(query, 50, false, selected)? {
+    for hit in cards.rank(query, 50, selected)? {
         let Some((mounted, path)) = cards.mount_of(&hit.public) else {
             continue;
         };

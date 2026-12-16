@@ -9,25 +9,25 @@
 //!   is, the mount table, the placement rules and the mounted decks' pinned
 //!   cards;
 //! - `card-catalog` on `llm.pre`: one catalog per mounted deck (once per
-//!   path);
-//! - `recall` on `prompt`: imports the cards whose text best matches the
-//!   prompt (BM25F over `keywords:`, path, description and body);
+//!   path), skipped when a `recall` role model is configured;
+//! - `recall` on `prompt`: asks the `recall` role model to select relevant
+//!   cards from the mounted decks' descriptions and imports them as notes;
 //! - `card-updates` on `llm.pre`: cards (keyed by deck id and path) whose current
 //!   revision differs from the path's last-used revision get a one-line
 //!   notice; a pinned one gets its new text instead, and so does a pinned
 //!   card the path has not seen.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Result;
 use async_trait::async_trait;
-use rumu_cards::cards::Hit;
+use rumu_cards::cards::Loaded;
 use rumu_cards::catalog::{self, CatalogNote};
 use rumu_cards::deck::Action;
 use rumu_cards::{Cards, Decks, card, usage};
 use rumu_core::{
-    Content, Cx, Decision, Event, HookOutput, HookSpec, Manifest, Plugin, RUMU_WORKSPACE,
-    Structured,
+    Content, Cx, Decision, Event, HookOutput, HookSpec, Manifest, NodeBody, Plugin, RUMU_WORKSPACE,
+    Role, Structured,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -45,21 +45,23 @@ const CARD_CATALOG_HOOK: &str = "card-catalog";
 const CARD_UPDATES_HOOK: &str = "card-updates";
 /// Built-in hook id for prompt recall (fires on `prompt`).
 const RECALL_HOOK: &str = "recall";
-/// At most this many cards recall considers per prompt.
-const RECALL_LIMIT: usize = 5;
+/// At most this many cards recall selects per prompt.
+const RECALL_LIMIT: usize = 3;
 /// Rendered-text budget for the bodies recall inlines in one prompt.
 const RECALL_BUDGET: usize = 10_000;
+/// Tail of the latest assistant reply sent to the selector for short follow-ups.
+const RECALL_REPLY_TAIL_CHARS: usize = 600;
 
 const INSTRUCTIONS: &str = "Cards are your memory across conversations: markdown notes at \
 `@rumu:/cards/<mount>/<path>`. The decks mounted on this branch appear under `/cards`; your own \
 deck is `/cards/self`, and `/cards/<other>` are other mounted decks. Writing to another deck asks \
 the user unless they already allowed it. Where a card belongs is in the placement rules of your \
 introduction.\n\n\
-Finding cards. A catalog note lists a deck's most-used cards by path and description; its folded \
-directories group the rest — `list` or `search` reach them. Some cards \
-arrive on their own, in full, as notes: those whose text matches the user's message — don't \
-re-read them. For any other card that looks relevant, `read` it; `search` finds cards the catalog \
-doesn't show. When a note says a card changed, re-read it if it still matters.\n\n\
+Finding cards. Relevant cards may arrive on their own, in full, as notes — don't re-read them. \
+When a catalog note is present, it lists a deck's most-used cards by path and description, with \
+folded directories for the rest. Use `list` and `search` to inspect cards not shown in context, \
+and `read` any card that looks relevant. When a note says a card changed, re-read it if it still \
+matters.\n\n\
 Saving cards. Save what will matter in later conversations: the user's preferences and \
 corrections, project facts and conventions, decisions with their reasons, procedures that worked. \
 Don't save the state of the current task or anything easily re-derived from the files. `search` \
@@ -70,12 +72,10 @@ at `@rumu:/cards/<path>@`. Keep a dropped approach only as a rule with its reaso
 that stops it from being tried again. Keep one \
 topic per card, grouped with related cards under a shared directory. Name paths with short \
 English kebab-case segments, such as `user/profile`.\n\n\
-Every card's frontmatter has a one-sentence `description` (shown in the catalog) and \
-`keywords:` — the terms that should bring it to mind, as a YAML list (`keywords: [deploy, \
-production]`); keywords, description and body are what message matching scores. Write a card's \
-description and body in the language of the conversation. Give `keywords` both the words the user \
-actually uses for the topic, in their language, and their English equivalents. A link card is only `link: @rumu:/cards/<path>` (anything else is dropped); reads follow it, writes are \
-refused.";
+Every card's frontmatter has a one-sentence `description` that clearly states what the card \
+covers and when it is useful — recall and catalogs rely on it. Write a card's description and \
+body in the language of the conversation. A link card is only `link: @rumu:/cards/<path>` \
+(anything else is dropped); reads follow it, writes are refused.";
 
 /// Payload of the `assistant.intro` note (v1): the once-per-path assistant introduction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,10 +321,10 @@ the catalog lists the cards.",
     }
 
     /// The `card-catalog` hook: one note per mounted deck at the first model
-    /// call of a path that has no catalog yet. A catalog is frozen, so once a
-    /// note is on the path this does nothing and reads no cards.
+    /// call of a path that has no catalog yet. Skipped when the `recall` role
+    /// is configured (the selector reads the full list on each turn instead).
     async fn catalog_notes(&self, cx: &Cx) -> Result<HookOutput> {
-        if !cx.index()?.all::<CatalogNote>().is_empty() {
+        if cx.has_role(Role::Recall) || !cx.index()?.all::<CatalogNote>().is_empty() {
             return Ok(HookOutput::default());
         }
         let cards = self.cards(cx)?;
@@ -468,26 +468,73 @@ the catalog lists the cards.",
         Ok(out)
     }
 
-    /// The `recall` hook: the cards whose text best matches the prompt are
-    /// imported as notes, best first, until [`RECALL_BUDGET`] is spent.
+    /// The `recall` hook: when a `recall` role model is configured, ask it to
+    /// pick up to [`RECALL_LIMIT`] relevant cards from the mounted decks'
+    /// `path: description` list and import them as notes until
+    /// [`RECALL_BUDGET`] is spent. Without a `recall` model, nothing is
+    /// auto-recalled (the per-deck catalogs + explicit `search`/`read` apply).
     async fn recall(&self, event: &Event, cx: &Cx) -> Result<HookOutput> {
-        let Some(text) = event.fields.text.as_deref() else {
-            return Ok(HookOutput::default());
-        };
-        let cards = self.cards(cx)?;
-        let hits = cards.rank(text, RECALL_LIMIT, true, |_, _| true)?;
-        if hits.is_empty() {
+        if !cx.has_role(Role::Recall) {
             return Ok(HookOutput::default());
         }
-        let uses = usage::uses_on_path(&cx.path()?);
+        let Some(text) = event.fields.text.as_deref().map(str::trim) else {
+            return Ok(HookOutput::default());
+        };
+        if text.is_empty() {
+            return Ok(HookOutput::default());
+        }
+        let cards = self.cards(cx)?;
+        let all = cards.all()?;
+        // Stable, display-path-ordered manifest of non-pinned live cards so
+        // the selector's system prompt hits prefix cache across turns.
+        let mut by_path: BTreeMap<String, Loaded> = BTreeMap::new();
+        let mut by_public: BTreeMap<String, String> = BTreeMap::new();
+        for loaded in all.into_values() {
+            if loaded.dangling.is_some() || (loaded.card.pinned() && loaded.link.is_none()) {
+                continue;
+            }
+            let display = loaded.card.path.clone();
+            if loaded.path != display {
+                by_public.insert(loaded.path.clone(), display.clone());
+            }
+            by_path.insert(display, loaded);
+        }
+        if by_path.is_empty() {
+            return Ok(HookOutput::default());
+        }
+
+        let system = selector_system(&by_path);
+        let nodes = cx.path()?;
+        let prompt = selector_prompt(text, last_reply_tail(&nodes));
+        let Some(reply) = cx.complete_role(Role::Recall, &system, &prompt).await? else {
+            return Ok(HookOutput::default());
+        };
+        let selected = parse_selected(&reply);
+        if selected.is_empty() {
+            return Ok(HookOutput::default());
+        }
+
+        let uses = usage::uses_on_path(&nodes);
         let mut out = HookOutput::default();
         let mut budget = RECALL_BUDGET;
-        for hit in hits {
-            let (deck, path) = (&hit.deck, &hit.content_path);
+        let mut seen = BTreeSet::new();
+        for raw in selected {
+            let norm = raw
+                .trim()
+                .trim_start_matches("@rumu:/cards/")
+                .trim_start_matches("/cards/")
+                .trim_start_matches('/');
+            let key = by_public.get(norm).map(String::as_str).unwrap_or(norm);
+            let Some(loaded) = by_path.get(key) else {
+                continue;
+            };
+            if !seen.insert((loaded.deck.clone(), loaded.content_path.clone())) {
+                continue;
+            }
             let last = uses
-                .get(&(deck.clone(), path.clone()))
+                .get(&(loaded.deck.clone(), loaded.content_path.clone()))
                 .and_then(|u| u.rev.as_deref());
-            let Some(body) = import_body(&hit, last) else {
+            let Some(body) = import_body(loaded, last) else {
                 continue;
             };
             if body.len() > budget {
@@ -497,9 +544,9 @@ the catalog lists the cards.",
             out.effects.push(Content::note_with(
                 body,
                 &usage::CardImport {
-                    deck: deck.clone(),
-                    path: path.clone(),
-                    rev: hit.card.revision.clone(),
+                    deck: loaded.deck.clone(),
+                    path: loaded.content_path.clone(),
+                    rev: loaded.card.revision.clone(),
                 },
             ));
         }
@@ -507,16 +554,100 @@ the catalog lists the cards.",
     }
 }
 
+/// The selector's system prompt: instructions + every eligible mounted card's
+/// `path: description` line. Kept invariant across turns for prefix caching.
+fn selector_system(cards: &BTreeMap<String, Loaded>) -> String {
+    let mut out = format!(
+        "You select memory cards relevant to the user's message.\n\n\
+         Rules:\n\
+         - Return a JSON object `{{\"selected\": [\"path\", ...]}}` with at most {RECALL_LIMIT} \
+         paths from the list below, most relevant first.\n\
+         - Only select cards you are certain will clearly help answer or act on the message.\n\
+         - When no card is clearly useful, return `{{\"selected\": []}}`.\n\
+         - Be conservative with broad profile or about cards unless the message specifically \
+         depends on them.\n\
+         - Reply with only the JSON object.\n\n\
+         Available cards:\n"
+    );
+    for (path, loaded) in cards {
+        match loaded.card.summary() {
+            Some(desc) => out.push_str(&format!("- {path}: {desc}\n")),
+            None => out.push_str(&format!("- {path}\n")),
+        }
+    }
+    out
+}
+
+/// The selector's user prompt: the current message, preceded by the tail of
+/// the latest assistant reply when there is one (for short follow-ups).
+fn selector_prompt(message: &str, prev_reply: Option<String>) -> String {
+    match prev_reply {
+        Some(tail) => format!(
+            "Previous assistant reply (tail):\n{tail}\n\nSelect cards relevant to:\n{message}"
+        ),
+        None => format!("Select cards relevant to:\n{message}"),
+    }
+}
+
+/// Tail of the latest non-empty assistant reply on `nodes`, capped to
+/// [`RECALL_REPLY_TAIL_CHARS`] characters.
+fn last_reply_tail(nodes: &[rumu_core::Node]) -> Option<String> {
+    let text = nodes.iter().rev().find_map(|n| match &n.body {
+        NodeBody::Assistant { content, .. } if !content.text.trim().is_empty() => {
+            Some(content.text.trim())
+        }
+        _ => None,
+    })?;
+    let total = text.chars().count();
+    if total <= RECALL_REPLY_TAIL_CHARS {
+        return Some(text.to_owned());
+    }
+    let skip = total - RECALL_REPLY_TAIL_CHARS;
+    Some(text.chars().skip(skip).collect())
+}
+
+/// Parse `{"selected": [...]}` (or `selected_memories`), tolerating markdown
+/// code fences and surrounding prose.
+fn parse_selected(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    let body = trimmed
+        .strip_prefix("```")
+        .and_then(|s| s.split_once('\n').map(|(_, rest)| rest))
+        .and_then(|s| s.rsplit_once("```").map(|(inner, _)| inner))
+        .unwrap_or(trimmed);
+    let Some(start) = body.find('{') else {
+        return Vec::new();
+    };
+    let Some(end) = body.rfind('}') else {
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&body[start..=end]) else {
+        return Vec::new();
+    };
+    let Some(list) = val
+        .get("selected")
+        .or_else(|| val.get("selected_memories"))
+        .and_then(serde_json::Value::as_array)
+    else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .take(RECALL_LIMIT)
+        .collect()
+}
+
 /// The revision-aware body to import: `None` when the branch already saw this
 /// revision (an import or a read — both are usage records); an "Updated card"
 /// prefix when it saw an older one.
-fn import_body(hit: &Hit, last: Option<&str>) -> Option<String> {
+fn import_body(loaded: &Loaded, last: Option<&str>) -> Option<String> {
+    let rendered = loaded.card.render();
     match last {
-        Some(rev) if rev == hit.card.revision => None,
+        Some(rev) if rev == loaded.card.revision => None,
         Some(old) => Some(format!(
-            "(Updated card — supersedes rev {old} read earlier on this branch.)\n{}",
-            hit.render()
+            "(Updated card — supersedes rev {old} read earlier on this branch.)\n{rendered}"
         )),
-        None => Some(hit.render()),
+        None => Some(rendered),
     }
 }

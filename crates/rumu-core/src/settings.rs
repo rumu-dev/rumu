@@ -309,6 +309,9 @@ pub enum Role {
     Title,
     /// Compaction summaries. Unset summarizes on the path's own model.
     Compact,
+    /// Memory card selector. Unset disables automatic recall and keeps the
+    /// per-deck card catalogs on the first call.
+    Recall,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
@@ -321,6 +324,9 @@ pub struct Roles {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub compact: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub recall: Option<String>,
 }
 
 impl Roles {
@@ -328,6 +334,7 @@ impl Roles {
         match role {
             Role::Title => self.title.as_deref(),
             Role::Compact => self.compact.as_deref(),
+            Role::Recall => self.recall.as_deref(),
         }
     }
 }

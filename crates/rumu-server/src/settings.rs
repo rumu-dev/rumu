@@ -639,7 +639,7 @@ impl Settings {
                     "alias `{name}` uses provider `{id}`"
                 )));
             }
-            if let Some(r) = [&file.roles.title, &file.roles.compact]
+            if let Some(r) = [&file.roles.title, &file.roles.compact, &file.roles.recall]
                 .into_iter()
                 .flatten()
                 .find(|r| of(r))
@@ -669,7 +669,11 @@ impl Settings {
                 }
                 file.aliases.remove(old);
                 let (old, new) = (alias_ref(old), alias_ref(&name));
-                for slot in [&mut file.roles.title, &mut file.roles.compact] {
+                for slot in [
+                    &mut file.roles.title,
+                    &mut file.roles.compact,
+                    &mut file.roles.recall,
+                ] {
                     if slot.as_deref() == Some(&old) {
                         *slot = Some(new.clone());
                     }
@@ -690,7 +694,11 @@ impl Settings {
         self.edit(|file| {
             file.aliases.remove(name);
             let gone = alias_ref(name);
-            for slot in [&mut file.roles.title, &mut file.roles.compact] {
+            for slot in [
+                &mut file.roles.title,
+                &mut file.roles.compact,
+                &mut file.roles.recall,
+            ] {
                 if slot.as_deref() == Some(&gone) {
                     *slot = None;
                 }
@@ -1336,6 +1344,7 @@ mod tests {
         s.set_roles(Roles {
             title: Some("rumu/main".into()),
             compact: Some("rumu/main".into()),
+            recall: Some("rumu/main".into()),
         })
         .unwrap();
 
@@ -1344,6 +1353,7 @@ mod tests {
         edit.rename = Some("main".into());
         let info = s.set_alias(edit).unwrap();
         assert_eq!(info.roles.title.as_deref(), Some("rumu/primary"));
+        assert_eq!(info.roles.recall.as_deref(), Some("rumu/primary"));
         assert!(s.remove_provider("a").is_err());
 
         let again = Settings::load(home.path(), llm, McpHub::new(home.path())).unwrap();
@@ -1352,6 +1362,7 @@ mod tests {
         assert_eq!(file.aliases["primary"].model, "a/n");
         assert_eq!(file.roles.title.as_deref(), Some("rumu/primary"));
         assert_eq!(file.roles.compact.as_deref(), Some("rumu/primary"));
+        assert_eq!(file.roles.recall.as_deref(), Some("rumu/primary"));
 
         s.remove_alias("primary").unwrap();
         assert_eq!(s.info().roles, Roles::default());

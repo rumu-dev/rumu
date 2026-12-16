@@ -78,6 +78,8 @@
   "enable_exclude_prefix": "排除以 {q} 开头的 {n} 个",
   "enable_exclude_contains": "排除包含 {q} 的 {n} 个",
   "roleCompact": "上下文压缩",
+  "roleRecall": "记忆召回",
+  "recallOff": "关闭",
   "sameModel": "会话所用模型",
   "mcp": "MCP",
   "addMcp": "添加服务器",

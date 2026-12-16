@@ -15,8 +15,8 @@
 //! - [`library`] — the user's view of every deck (the web Library page);
 //! - [`usage`] — card use records derived from a branch path;
 //! - [`usage_index`] — per-deck card use scores (`usage.json`);
-//! - [`recall`] — BM25F over an inverted index (cards: `keywords:`, path,
-//!   description and body);
+//! - [`recall`] — BM25F over an inverted index (cards: path, description and
+//!   body);
 //! - [`search_text`] / [`list_text`] — the discovery outputs the workspace
 //!   plugin's `search` / `list` tools render.
 //!
@@ -45,8 +45,8 @@ pub use cards::Cards;
 pub use deck::{Author, Deck, DeckCat, DeckIcon, DeckMeta, DeckMount, Decks, open_deck};
 pub use error::{CardViewError, Error, Result};
 
-/// Run a card search over the mounted card space: hits are BM25F-ranked like
-/// recall (`keywords:`, path, description, body), any term matches. Each hit
+/// Run a card search over the mounted card space: hits are BM25F-ranked
+/// (path, description, body), any term matches. Each hit
 /// is an `@rumu:/cards/<path>  "<summary>"` line, then an indented
 /// `"<snippet>"` line around the first body match — never the full text.
 pub fn search_text(cards: &Cards, query: &str, args: &Value) -> ToolResult<ToolOutput> {
@@ -61,7 +61,7 @@ pub fn search_text(cards: &Cards, query: &str, args: &Value) -> ToolResult<ToolO
         .max(1) as usize;
 
     let hits = cards
-        .rank(query, usize::MAX, false, |_, display| {
+        .rank(query, usize::MAX, |_, display| {
             card::under_prefix(display, &prefix)
         })
         .map_err(|e| ToolError::Fatal(e.into()))?;
@@ -257,13 +257,10 @@ mod tests {
         for (path, text) in [
             (
                 "x",
-                "---\n---\nthe kernel crate implements the agent loop\nSECRET SECOND LINE\n",
+                "---\ndescription: kernel notes\n---\nthe kernel crate implements the agent loop\nSECRET SECOND LINE\n",
             ),
             ("y", "---\ndescription: why\n---\nnothing here\n"),
-            (
-                "t",
-                "---\ndescription: about the loop\nkeywords: [agent loop]\n---\nfiller\n",
-            ),
+            ("t", "---\ndescription: agent loop overview\n---\nfiller\n"),
         ] {
             deck.write_file(path, text, &Author::user()).unwrap();
         }
@@ -275,7 +272,7 @@ mod tests {
     fn search_ranks_snippets_and_scopes() {
         let (_dir, store) = cards_home();
 
-        // Body hit ranks below keyword hits; addresses, snippets, never full text.
+        // Body hit ranks below description hits; addresses, snippets, never full text.
         let out = search_text(&store, "agent loop", &serde_json::json!({})).unwrap();
         let first = out
             .content
@@ -285,8 +282,8 @@ mod tests {
             .unwrap_or_default()
             .to_owned();
         assert_eq!(
-            first, "card @rumu:/cards/self/t  \"about the loop\"",
-            "keyword hit ranks first: {}",
+            first, "card @rumu:/cards/self/t  \"agent loop overview\"",
+            "description hit ranks first: {}",
             out.content.text
         );
         assert!(
@@ -295,9 +292,9 @@ mod tests {
             out.content.text
         );
         assert!(
-            out.content.text.contains(
-                "card @rumu:/cards/self/x  \"the kernel crate implements the agent loop\"\n  \"the kernel"
-            ),
+            out.content
+                .text
+                .contains("card @rumu:/cards/self/x  \"kernel notes\"\n  \"the kernel"),
             "summary line, then the quoted snippet: {}",
             out.content.text
         );
@@ -341,7 +338,7 @@ mod tests {
         assert!(
             out.content
                 .text
-                .contains("@rumu:/cards/self/x — \"the kernel crate implements the agent loop\""),
+                .contains("@rumu:/cards/self/x — \"kernel notes\""),
             "{}",
             out.content.text
         );

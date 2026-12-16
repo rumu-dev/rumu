@@ -623,6 +623,21 @@ pub trait Runtime: History {
     fn models(&self) -> Vec<crate::ModelInfo> {
         Vec::new()
     }
+    /// Whether `role` has a configured model.
+    fn has_role(&self, _role: crate::Role) -> bool {
+        false
+    }
+    /// Run a single-turn completion on `role`'s model (no tools, no
+    /// persistence). `None` when the role has no model or the call failed.
+    async fn complete_role(
+        &self,
+        _session: &SessionId,
+        _role: crate::Role,
+        _system: &str,
+        _prompt: &str,
+    ) -> Result<Option<String>> {
+        Ok(None)
+    }
 }
 
 /// A session a tool call starts (`Cx::start_session`): who runs it, what it
@@ -754,6 +769,24 @@ impl Cx {
     /// enabled models.
     pub fn models(&self) -> Vec<crate::ModelInfo> {
         self.runtime.models()
+    }
+
+    /// Whether `role` has a configured model.
+    pub fn has_role(&self, role: crate::Role) -> bool {
+        self.runtime.has_role(role)
+    }
+
+    /// Run a single-turn completion on `role`'s model (no tools, no
+    /// persistence). `None` when the role has no model or the call failed.
+    pub async fn complete_role(
+        &self,
+        role: crate::Role,
+        system: &str,
+        prompt: &str,
+    ) -> Result<Option<String>> {
+        self.runtime
+            .complete_role(&self.session, role, system, prompt)
+            .await
     }
 
     /// Read-only session history.

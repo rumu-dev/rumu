@@ -78,6 +78,8 @@
   "enable_exclude_prefix": "Exclude the {n} starting with {q}",
   "enable_exclude_contains": "Exclude the {n} containing {q}",
   "roleCompact": "Compaction",
+  "roleRecall": "Memory recall",
+  "recallOff": "Off",
   "sameModel": "The session's model",
   "mcp": "MCP",
   "addMcp": "Add server",

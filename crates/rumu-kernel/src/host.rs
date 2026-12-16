@@ -109,6 +109,51 @@ impl Runtime for KernelRuntime {
         self.0.llm.models()
     }
 
+    fn has_role(&self, role: rumu_core::Role) -> bool {
+        self.0
+            .llm
+            .target(rumu_core::ModelPick::Role(role))
+            .is_some()
+    }
+
+    async fn complete_role(
+        &self,
+        session: &SessionId,
+        role: rumu_core::Role,
+        system: &str,
+        prompt: &str,
+    ) -> Result<Option<String>> {
+        if !self.has_role(role) {
+            return Ok(None);
+        }
+        let node = Node {
+            id: rumu_core::NodeId::new(),
+            parent: None,
+            session: session.clone(),
+            at: rumu_core::now(),
+            dur_ms: None,
+            body: rumu_core::NodeBody::User {
+                content: rumu_core::Content::text(prompt),
+            },
+        };
+        let nodes = [node];
+        let call = self
+            .0
+            .llm
+            .complete(rumu_core::ModelPick::Role(role), system, &[], &nodes, None);
+        match tokio::time::timeout(Duration::from_secs(15), call).await {
+            Ok(Ok(resp)) => Ok(Some(resp.text)),
+            Ok(Err(e)) => {
+                tracing::warn!(session = %session, ?role, error = %e, "role completion failed");
+                Ok(None)
+            }
+            Err(_) => {
+                tracing::warn!(session = %session, ?role, "role completion timed out");
+                Ok(None)
+            }
+        }
+    }
+
     fn cancel_invokes(&self, _branch: &BranchId, parent_call: &str) {
         let mut inner = self.0.inner.lock().unwrap();
         if let Some(token) = inner.inner_scope.get(parent_call) {

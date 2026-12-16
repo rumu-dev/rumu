@@ -21,6 +21,7 @@ interface Form {
   /** Model refs; empty = unset. */
   title: string
   compact: string
+  recall: string
 }
 
 const settings = computed(() => models.settings)
@@ -30,6 +31,7 @@ const saved = computed<Form>(() => ({
   titles: settings.value?.titles ?? 'first',
   title: settings.value?.roles.title ?? '',
   compact: settings.value?.roles.compact ?? '',
+  recall: settings.value?.roles.recall ?? '',
 }))
 /** The settings being edited: the draft, else the saved ones. */
 const draft = ref<Form | null>(null)
@@ -48,9 +50,12 @@ async function apply(): Promise<void> {
   saving.value = true
   let ok = true
   if (f.titles !== saved.value.titles) ok = await editSettings('settings.set_titles', { titles: f.titles })
-  if (ok && (f.title !== saved.value.title || f.compact !== saved.value.compact)) {
+  if (
+    ok &&
+    (f.title !== saved.value.title || f.compact !== saved.value.compact || f.recall !== saved.value.recall)
+  ) {
     const roles: Roles = { ...settings.value?.roles }
-    for (const role of ['title', 'compact'] as const) {
+    for (const role of ['title', 'compact', 'recall'] as const) {
       if (f[role]) roles[role] = f[role]
       else delete roles[role]
     }
@@ -90,6 +95,16 @@ async function apply(): Promise<void> {
               :placeholder="t('settings.sameModel')"
               clearable
               @update:model-value="set({ compact: $event })"
+            />
+          </SettingRow>
+        </SettingGroup>
+        <SettingGroup :title="t('settings.roleRecall')">
+          <SettingRow :label="t('settings.model')" wide>
+            <ModelField
+              :model-value="form.recall"
+              :placeholder="t('settings.recallOff')"
+              clearable
+              @update:model-value="set({ recall: $event })"
             />
           </SettingRow>
         </SettingGroup>

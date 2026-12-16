@@ -108,6 +108,11 @@ pub(crate) struct FakeRuntime {
     pub answers: Mutex<VecDeque<Value>>,
     /// Every request `decide` received.
     pub decisions: Mutex<Vec<Value>>,
+    /// Configured role replies handed out by `complete_role` (sets `has_role` true while enabled).
+    pub recall_role: std::sync::atomic::AtomicBool,
+    pub role_replies: Mutex<VecDeque<String>>,
+    /// Every `(role, system, prompt)` passed to `complete_role`.
+    pub role_calls: Mutex<Vec<(rumu_core::Role, String, String)>>,
 }
 
 /// The id of the test deck `decks/main` (the fixture's `deck.yaml`).
@@ -455,6 +460,25 @@ impl Runtime for FakeRuntime {
 
     fn state(&self, _branch: &BranchId) -> Result<Arc<PathState>> {
         Ok(Arc::new(self.state.lock().unwrap().clone()))
+    }
+
+    fn has_role(&self, role: rumu_core::Role) -> bool {
+        role == rumu_core::Role::Recall
+            && self.recall_role.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    async fn complete_role(
+        &self,
+        _session: &SessionId,
+        role: rumu_core::Role,
+        system: &str,
+        prompt: &str,
+    ) -> Result<Option<String>> {
+        self.role_calls
+            .lock()
+            .unwrap()
+            .push((role, system.to_owned(), prompt.to_owned()));
+        Ok(self.role_replies.lock().unwrap().pop_front())
     }
 
     async fn invoke(

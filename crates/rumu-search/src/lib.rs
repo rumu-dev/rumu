@@ -1,9 +1,9 @@
 //! rumu-search: the full-text index of session history.
 //!
-//! One tantivy document per node: its session, id, time, kind, the text a
-//! search matches (see [`searchable`]) and a score boost (tool results count
-//! half). Text is segmented by charabia (only its Chinese segmenter is
-//! built in; other scripts split on word boundaries) and lowercased.
+//! One tantivy document per node: its session, id, time, kind and the text a
+//! search matches (see [`searchable`]). Text is segmented by charabia (only
+//! its Chinese segmenter is built in; other scripts split on word boundaries)
+//! and lowercased.
 //!
 //! The index is derived data. Its commit payload records, per session, the
 //! journal length it covers; a session whose journal differs (a crash before
@@ -34,14 +34,11 @@ use tracing::warn;
 
 /// Bumped whenever what is indexed or how it is tokenized changes: an index
 /// of another version is rebuilt.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// Commit once writes have paused this long ...
 pub const COMMIT_AFTER: Duration = Duration::from_secs(2);
 /// ... or this long after the first uncommitted one.
 pub const COMMIT_EVERY: Duration = Duration::from_secs(30);
-/// The tool results' score multiplier: a hit in what the model said or was
-/// told outranks one in what a tool printed.
-const TOOL_RESULT_BOOST: f64 = 0.5;
 /// The indexing thread's memory budget (tantivy's minimum is 15 MB).
 const WRITER_BUDGET: usize = 20 << 20;
 const TOKENIZER: &str = "charabia";
@@ -53,12 +50,12 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// args just echo earlier queries and paths back as noise hits.
 const LOOKUP_TOOLS: [&str; 3] = ["read", "list", "search"];
 
-/// The text a search matches against, with the node's kind label: user
-/// text, assistant text + tool-call args (bar [`LOOKUP_TOOLS`]), tool-result
-/// text — images as their `[image: …]` placeholder. Notes carry nothing
-/// searchable: most are context injected into many sessions alike (recalled
-/// cards, catalogs, intros), so a query matching a much-used card would hit
-/// every session.
+/// The text a search matches against, with the node's kind label: user text
+/// and assistant text + tool-call args (bar [`LOOKUP_TOOLS`]) — images as
+/// their `[image: …]` placeholder. Tool results and notes carry nothing
+/// searchable: tool outputs (read files, card reads, search listings, command
+/// dumps) and injected context (recalled cards, catalogs, intros) match
+/// unrelated queries across dozens of sessions.
 pub fn searchable(body: &NodeBody) -> Option<(&'static str, String)> {
     match body {
         NodeBody::User { content } => Some(("user", content.rendered())),
@@ -79,8 +76,7 @@ pub fn searchable(body: &NodeBody) -> Option<(&'static str, String)> {
             }
             Some(("assistant", text))
         }
-        NodeBody::ToolResult { content, .. } => Some(("tool_result", content.rendered())),
-        NodeBody::Note { .. } => None,
+        NodeBody::ToolResult { .. } | NodeBody::Note { .. } => None,
     }
 }
 
@@ -155,7 +151,6 @@ struct Fields {
     node: Field,
     at: Field,
     kind: Field,
-    boost: Field,
     text: Field,
 }
 
@@ -174,7 +169,6 @@ fn schema() -> (Schema, Fields) {
         node: b.add_text_field("node", STRING | STORED | FAST),
         at: b.add_i64_field("at", STORED | FAST),
         kind: b.add_text_field("kind", STORED),
-        boost: b.add_f64_field("boost", FAST),
         text: b.add_text_field("text", text),
     };
     (b.build(), fields)
@@ -221,14 +215,6 @@ impl Shared {
         doc.add_i64(f.at, node.at);
         let (kind, text) = searchable(&node.body).unwrap_or(("marker", String::new()));
         doc.add_text(f.kind, kind);
-        doc.add_f64(
-            f.boost,
-            if kind == "tool_result" {
-                TOOL_RESULT_BOOST
-            } else {
-                1.0
-            },
-        );
         doc.add_text(f.text, text);
         let writer = self.writer.read().unwrap();
         // A node indexed twice (live and by a re-index) keeps one document.
@@ -410,12 +396,10 @@ impl SessionIndex {
         let top =
             TopDocs::with_limit(limit).tweak_score(move |segment: &tantivy::SegmentReader| {
                 let fast = segment.fast_fields();
-                let boost = fast.f64("boost").ok();
                 let at = fast.i64("at").ok();
                 move |doc, score| {
-                    let boost = boost.as_ref().and_then(|c| c.first(doc)).unwrap_or(1.0);
                     let at = at.as_ref().and_then(|c| c.first(doc)).unwrap_or(0);
-                    (f64::from(score) * boost, at)
+                    (f64::from(score), at)
                 }
             });
         let searcher = self.shared.reader.searcher();
