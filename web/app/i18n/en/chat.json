@@ -61,6 +61,8 @@
     "uploadFailed": "Couldn't upload the file",
     "removeAttachment": "Remove attachment",
     "tooManyAttachments": "Too many attachments (at most {max})",
+    "folderNotUploaded": "Folders can't be uploaded: {name}",
+    "unfoldPaste": "Expand into text",
     "tray": "Attachments"
   },
   "image": {

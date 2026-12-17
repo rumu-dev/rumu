@@ -133,6 +133,24 @@ export async function isImageFile(file: File): Promise<boolean> {
 }
 
 /**
+ * What a paste or a drop carries: its files, and the names of the folders
+ * among them. A folder reaches the page as a file it cannot read, so it is
+ * told apart by its entry. Call it during the event: the items go with it.
+ */
+export function transferred(dt: DataTransfer | null | undefined): { files: File[]; folders: string[] } {
+  const files: File[] = []
+  const folders: string[] = []
+  for (const item of dt?.items ?? []) {
+    if (item.kind !== 'file') continue
+    const entry = item.webkitGetAsEntry?.()
+    const file = item.getAsFile()
+    if (entry?.isDirectory) folders.push(entry.name)
+    else if (file) files.push(file)
+  }
+  return { files, folders }
+}
+
+/**
  * Upload a file to the blob store (`POST /blobs`, same origin). The server
  * sniffs the bytes: an image is normalized once (max 2000px edge, 20 MiB in)
  * and any other file is stored as it is (64 MiB at most); the JSON

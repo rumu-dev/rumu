@@ -16,15 +16,17 @@ import { ref } from 'vue'
 export const dragging = ref(false)
 
 /** Where a dropped file goes: the composers register their buffers here, and
- *  the one mounted last (a sub-agent's, over the main one) takes the drop. */
-const sinks: ((files: File[]) => void)[] = []
+ *  the one mounted last (a sub-agent's, over the main one) takes the drop.
+ *  Folders come by name only: they are not uploaded. */
+type Sink = (files: File[], folders: string[]) => void
+const sinks: Sink[] = []
 
 /** A drag started on this page is under way (`dragstart` fires only here). */
 let fromPage = false
 
 /** A composer tells us where the dropped files should land. The returned
  *  function unregisters it — only it: the composer under it takes over again. */
-export function setDropSink(fn: (files: File[]) => void): () => void {
+export function setDropSink(fn: Sink): () => void {
   sinks.push(fn)
   return () => {
     const i = sinks.lastIndexOf(fn)
@@ -43,6 +45,6 @@ export function carriesFiles(e: DragEvent): boolean {
 }
 
 /** Hand the dropped files to the composer on top, if there is one. */
-export function dropFiles(files: File[]): void {
-  sinks.at(-1)?.(files)
+export function dropFiles(files: File[], folders: string[]): void {
+  sinks.at(-1)?.(files, folders)
 }

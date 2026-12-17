@@ -24,6 +24,8 @@ export interface PendingAttachment {
   attachment?: Attachment
   error?: string
   ctrl: AbortController
+  /** Pasted text that went in as this file: it can go back into the writing. */
+  text?: string
 }
 
 export interface Draft {
@@ -31,12 +33,18 @@ export interface Draft {
   attachments: PendingAttachment[]
 }
 
+interface StoredAttachment {
+  name: string
+  attachment: Attachment
+  text?: string
+}
+
 interface Stored {
   text: string
-  attachments?: { name: string; attachment: Attachment }[]
+  attachments?: StoredAttachment[]
   /** The name `attachments` had when they were all images; a draft from
    *  then still comes back. */
-  images?: { name: string; attachment: Attachment }[]
+  images?: StoredAttachment[]
 }
 
 const KEY = 'rumu.drafts'
@@ -48,7 +56,11 @@ export function nextAttachmentId(): number {
 }
 
 /** A tile for an attachment already in the blob store. */
-export function storedAttachment(attachment: Attachment, name = attachment.name ?? ''): PendingAttachment {
+export function storedAttachment(
+  attachment: Attachment,
+  name = attachment.name ?? '',
+  text?: string,
+): PendingAttachment {
   return reactive<PendingAttachment>({
     id: nextAttachmentId(),
     name,
@@ -56,6 +68,7 @@ export function storedAttachment(attachment: Attachment, name = attachment.name 
     status: 'done',
     attachment,
     ctrl: new AbortController(),
+    text,
   })
 }
 
@@ -73,7 +86,9 @@ function load(): Record<string, Draft> {
         k,
         {
           text: d.text,
-          attachments: (d.attachments ?? d.images ?? []).map((i) => storedAttachment(i.attachment, i.name)),
+          attachments: (d.attachments ?? d.images ?? []).map((i) =>
+            storedAttachment(i.attachment, i.name, i.text),
+          ),
         },
       ]),
     )
@@ -106,7 +121,7 @@ export const landingWritten = computed(() => {
 function stored(d: Draft): Stored | null {
   const attachments = d.attachments
     .filter((i) => i.status === 'done')
-    .map((i) => ({ name: i.name, attachment: i.attachment! }))
+    .map((i) => ({ name: i.name, attachment: i.attachment!, text: i.text }))
   return d.text.trim() || attachments.length ? { text: d.text, attachments } : null
 }
 

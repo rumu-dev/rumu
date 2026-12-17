@@ -24,7 +24,12 @@
 // image as a thumbnail, any other file as a chip. A failed upload keeps its
 // tile (the server's word arrived as a toast) until retried or removed. The
 // writing stays plain text: like the Claude and ChatGPT web apps, the sent
-// message leads with its images (`withLeadingAnchors`).
+// message leads with its images (`withLeadingAnchors`). A folder is not
+// uploaded: the page cannot read it, and a toast says so.
+//
+// Pasted text stays text, even when the clipboard also holds a picture of it
+// (an office suite's or a spreadsheet's copy). Only a long paste goes in as
+// a file, `pasted.txt`, whose chip puts the text back into the writing.
 //
 // On a phone the sheet folds to one line while you are elsewhere — a tap
 // on the transcript or the sidebar, not a scroll — and unfolds when touched
@@ -66,7 +71,14 @@ import {
 } from '../../lib/store'
 import type { PromptAttachment } from '../../lib/store'
 import type { Attachment, Content, Node as TreeNode } from '../../lib/types'
-import { isImageFile, kindOf, typedText, uploadBlob, withLeadingAnchors } from '../../lib/attachments'
+import {
+  isImageFile,
+  kindOf,
+  transferred,
+  typedText,
+  uploadBlob,
+  withLeadingAnchors,
+} from '../../lib/attachments'
 import { composerFocus, editTarget as mainEdit, openLightbox, toast } from '../../lib/state/ui'
 import { askSide, openSide, quoteBlock } from '../../lib/state/side'
 import { enterBreaks } from '../../lib/util'
@@ -201,7 +213,8 @@ async function run(item: PendingAttachment): Promise<void> {
 
 /** Take the files in, whatever they are: the server tells an image from any
  *  other file. One that opens like an image gets a local preview meanwhile. */
-async function attachFiles(list: FileList | File[]): Promise<void> {
+async function attachFiles(list: FileList | File[], folders: string[] = []): Promise<void> {
+  if (folders.length) toast('error', t('chat.composer.folderNotUploaded', { name: folders.join(', ') }))
   // The buffer they land in is the one open now, not after the reads.
   const into = current.value
   const room = Math.max(0, MAX_ATTACHMENTS - into.attachments.length)
@@ -209,20 +222,47 @@ async function attachFiles(list: FileList | File[]): Promise<void> {
     toast('error', t('chat.composer.tooManyAttachments', { max: MAX_ATTACHMENTS }))
   }
   const files = [...list].slice(0, room)
-  // What cannot be read here (a dropped folder) fails as an upload, in its tile.
   const images = await Promise.all(files.map((file) => isImageFile(file).catch(() => false)))
-  for (const [i, file] of files.entries()) {
-    const item = reactive<PendingAttachment>({
-      id: nextAttachmentId(),
-      file,
-      name: file.name,
-      url: images[i] ? URL.createObjectURL(file) : '',
-      status: 'uploading',
-      ctrl: new AbortController(),
-    })
-    into.attachments.push(item)
-    void run(item)
-  }
+  for (const [i, file] of files.entries()) track(into, file, images[i] ? URL.createObjectURL(file) : '')
+}
+
+/** Put a file in the tray of `into` and start its upload. */
+function track(into: { attachments: PendingAttachment[] }, file: File, url = '', text?: string): void {
+  const item = reactive<PendingAttachment>({
+    id: nextAttachmentId(),
+    file,
+    name: file.name,
+    url,
+    status: 'uploading',
+    ctrl: new AbortController(),
+    text,
+  })
+  into.attachments.push(item)
+  void run(item)
+}
+
+/** Pasted text this long goes in as a file rather than into the writing. */
+const LONG_PASTE_CHARS = 5000
+const LONG_PASTE_LINES = 150
+
+function longPaste(text: string): boolean {
+  return text.length >= LONG_PASTE_CHARS || text.split('\n').length >= LONG_PASTE_LINES
+}
+
+/** A file pasted from text goes back into the writing, where the caret is. */
+function unfold(i: number): void {
+  const item = attachments.value[i]
+  const text = item?.text
+  if (text === undefined) return
+  removeAt(i)
+  const el = textareaEl.value
+  const start = el?.selectionStart ?? draft.value.length
+  const end = el?.selectionEnd ?? start
+  draft.value = draft.value.slice(0, start) + text + draft.value.slice(end)
+  void nextTick(() => {
+    el?.focus()
+    el?.setSelectionRange(start + text.length, start + text.length)
+  })
 }
 
 /** Whether a tile shows as a picture: an image does, any other file shows as
@@ -252,10 +292,19 @@ function removeAt(i: number): void {
 }
 
 function onPaste(e: ClipboardEvent): void {
-  const files = e.clipboardData?.files
-  if (!files?.length) return
+  const dt = e.clipboardData
+  const text = dt?.getData('text/plain') ?? ''
+  if (text) {
+    const into = current.value
+    if (!longPaste(text) || into.attachments.length >= MAX_ATTACHMENTS) return
+    e.preventDefault()
+    track(into, new File([text], 'pasted.txt', { type: 'text/plain' }), '', text)
+    return
+  }
+  const { files, folders } = transferred(dt)
+  if (!files.length && !folders.length) return
   e.preventDefault()
-  void attachFiles(files)
+  void attachFiles(files, folders)
 }
 
 function onPick(e: Event): void {
@@ -326,7 +375,7 @@ function onGlobalKey(e: KeyboardEvent): void {
 onMounted(() => {
   // The window answers the drag (lib/state/drops), so a file dropped
   // anywhere in the app lands here.
-  dropSinkOff = setDropSink((files) => void attachFiles(files))
+  dropSinkOff = setDropSink((files, folders) => void attachFiles(files, folders))
   document.addEventListener('click', onTapAnywhere, true)
   window.addEventListener('keydown', onGlobalKey)
 })
@@ -683,6 +732,20 @@ const sendLabel = computed(() =>
               'opacity-60': item.status === 'uploading',
               'border-danger/60': item.status === 'failed',
             }"
+          />
+        </button>
+        <button
+          v-else-if="item.text !== undefined"
+          type="button"
+          class="block rounded-control transition-opacity hover:opacity-80"
+          :title="t('chat.composer.unfoldPaste')"
+          :aria-label="t('chat.composer.unfoldPaste')"
+          @click="unfold(i)"
+        >
+          <FileChip
+            :class="{ 'opacity-60': item.status === 'uploading' }"
+            :name="item.name"
+            :size="sizeOf(item)"
           />
         </button>
         <FileChip

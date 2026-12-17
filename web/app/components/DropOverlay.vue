@@ -11,6 +11,7 @@
 // drags (sessions, cards) move text, not files, and are left alone.
 import { onBeforeUnmount, onMounted } from 'vue'
 import { t } from '../i18n'
+import { transferred } from '../lib/attachments'
 import { carriesFiles, dragging, dropFiles, setDragFromPage } from '../lib/state/drops'
 
 // `dragenter` and `dragleave` fire for every element the pointer crosses, so
@@ -44,7 +45,8 @@ function onDrop(e: DragEvent): void {
   e.preventDefault()
   depth = 0
   dragging.value = false
-  dropFiles([...(e.dataTransfer?.files ?? [])])
+  const { files, folders } = transferred(e.dataTransfer)
+  dropFiles(files, folders)
 }
 
 /** A drag that starts here (an image, a session, a card) is the page's own:
