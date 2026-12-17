@@ -63,6 +63,7 @@
     "tooManyAttachments": "Too many attachments (at most {max})",
     "folderNotUploaded": "Folders can't be uploaded: {name}",
     "unfoldPaste": "Expand into text",
+    "viewPaste": "View {name}",
     "tray": "Attachments"
   },
   "image": {

@@ -29,7 +29,8 @@
 //
 // Pasted text stays text, even when the clipboard also holds a picture of it
 // (an office suite's or a spreadsheet's copy). Only a long paste goes in as
-// a file, `pasted.txt`, whose chip puts the text back into the writing.
+// a file, `pasted.txt`; its chip opens the text to read (PasteDialog), which
+// can put it back into the writing.
 //
 // On a phone the sheet folds to one line while you are elsewhere — a tap
 // on the transcript or the sidebar, not a scroll — and unfolds when touched
@@ -99,6 +100,7 @@ import CommandMenu from './CommandMenu.vue'
 import ContextMeter from './ContextMeter.vue'
 import FileChip from './FileChip.vue'
 import ModelPicker from './ModelPicker.vue'
+import PasteDialog from './PasteDialog.vue'
 import QuoteTray from './QuoteTray.vue'
 
 const MAX_ATTACHMENTS = 20
@@ -249,11 +251,15 @@ function longPaste(text: string): boolean {
   return text.length >= LONG_PASTE_CHARS || text.split('\n').length >= LONG_PASTE_LINES
 }
 
+/** The long paste opened to read (PasteDialog). */
+const reading = shallowRef<PendingAttachment | null>(null)
+
 /** A file pasted from text goes back into the writing, where the caret is. */
-function unfold(i: number): void {
-  const item = attachments.value[i]
-  const text = item?.text
-  if (text === undefined) return
+function expandPaste(item: PendingAttachment): void {
+  reading.value = null
+  const text = item.text
+  const i = attachments.value.indexOf(item)
+  if (text === undefined || i < 0) return
   removeAt(i)
   const el = textareaEl.value
   const start = el?.selectionStart ?? draft.value.length
@@ -737,10 +743,9 @@ const sendLabel = computed(() =>
         <button
           v-else-if="item.text !== undefined"
           type="button"
-          class="block rounded-control transition-opacity hover:opacity-80"
-          :title="t('chat.composer.unfoldPaste')"
-          :aria-label="t('chat.composer.unfoldPaste')"
-          @click="unfold(i)"
+          class="block cursor-pointer rounded-control transition-opacity hover:opacity-80"
+          :aria-label="t('chat.composer.viewPaste', { name: item.name })"
+          @click="reading = item"
         >
           <FileChip
             :class="{ 'opacity-60': item.status === 'uploading' }"
@@ -781,6 +786,14 @@ const sendLabel = computed(() =>
         </button>
       </div>
     </div>
+    <PasteDialog
+      v-if="reading"
+      :name="reading.name"
+      :text="reading.text ?? ''"
+      :size="sizeOf(reading)"
+      @close="reading = null"
+      @unfold="expandPaste(reading)"
+    />
     <QuoteTray />
     <div class="relative flex min-h-0 flex-col">
       <!-- the command, marked behind the writing, which stays plain text -->

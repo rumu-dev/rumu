@@ -63,6 +63,7 @@
     "tooManyAttachments": "最多 {max} 个附件",
     "folderNotUploaded": "无法上传文件夹：{name}",
     "unfoldPaste": "展开为文本",
+    "viewPaste": "查看 {name}",
     "tray": "附件"
   },
   "image": {
