@@ -194,11 +194,21 @@ function onScroll(): void {
   // reply streaming in grows the page a little.)
   const moved =
     el.scrollHeight !== scrolledHeight && Math.abs(el.scrollTop - scrolledTop) > el.clientHeight / 2
+  const up = el.scrollTop < scrolledTop - 2
   scrolledHeight = el.scrollHeight
   scrolledTop = el.scrollTop
   // short of the line's end, the bottom of what is loaded does not pin
   const atEnd = end - el.scrollTop - el.clientHeight < 90 && (view.sub || !hasLater.value)
-  if (nearBottom.value || !moved) nearBottom.value = atEnd
+  // Our own smooth scroll / end pin firing mid-flight must not release the end
+  // pin or record a transient place; scrolling up still hands control back.
+  const quiet = performance.now() < quietUntil && !up
+  if (!quiet) {
+    if (nearBottom.value || !moved) nearBottom.value = atEnd
+  }
+  if (!quiet || atEnd) {
+    clearTimeout(placeTimer)
+    placeTimer = setTimeout(() => savePlace(state.sessionId, true), PLACE_DEBOUNCE)
+  }
   // nearing the top of what is loaded: load what came before; nearing its
   // bottom short of the line's end, what comes after
   if (el.scrollTop < el.clientHeight * EARLIER_SCREENS) loadMore(false)
@@ -211,8 +221,6 @@ function onScroll(): void {
   // Chromium does not anchor a scroller at offset 0: what lands above
   // would push the view down. A px down it holds still.
   if (el.scrollTop < 1 && !view.sub && hasEarlier.value && !folded.value) el.scrollTop = 1
-  clearTimeout(placeTimer)
-  placeTimer = setTimeout(savePlace, PLACE_DEBOUNCE)
   if (performance.now() < quietUntil) return
   scrolling.value = true
   clearTimeout(scrollTimer)
@@ -226,11 +234,14 @@ function scrollToEnd(smooth = false): void {
   const el = scrollEl.value
   if (!el) return
   quietUntil = performance.now() + (smooth ? 600 : 150)
+  const top = endTop(el)
   if (smooth && !prefersReduced()) {
-    el.scrollTo({ top: endTop(el), behavior: 'smooth' })
+    el.scrollTo({ top, behavior: 'smooth' })
     return
   }
-  el.scrollTop = endTop(el)
+  el.scrollTo({ top, behavior: 'instant' })
+  scrolledHeight = el.scrollHeight
+  scrolledTop = el.scrollTop
 }
 
 /**
@@ -262,7 +273,7 @@ let placeTimer: ReturnType<typeof setTimeout> | undefined
 /** The session the column shows: on a switch, the one it is leaving. */
 let shown: SessionId | null = null
 
-function savePlace(session = state.sessionId): void {
+function savePlace(session = state.sessionId, fromDebounce = false): void {
   clearTimeout(placeTimer)
   const sc = scrollEl.value
   const inner = innerEl.value
@@ -270,7 +281,11 @@ function savePlace(session = state.sessionId): void {
   // closed tab's session opens at its end next time
   if (view.sub || !session || !sc || !inner || pendingPlace.value?.session === session) return
   if (!tabs.ids.includes(session)) return
-  if (nearBottom.value) return rememberPlace(session, null)
+  const atEnd = !hasLater.value && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 90
+  if (nearBottom.value || atEnd) {
+    if (fromDebounce && atEnd && session === state.sessionId) nearBottom.value = true
+    return rememberPlace(session, null)
+  }
   // the first entry reaching below the view's top
   const top = sc.scrollTop - inner.offsetTop
   const wraps = inner.querySelectorAll<HTMLElement>(':scope > [data-entry]')
@@ -321,7 +336,9 @@ function landPlace(sc: HTMLElement): boolean {
   if (!p || !inner || !el) return false
   quietUntil = performance.now() + 150
   sc.scrollTop = inner.offsetTop + el.offsetTop - p.offset
-  nearBottom.value = false
+  scrolledHeight = sc.scrollHeight
+  scrolledTop = sc.scrollTop
+  nearBottom.value = !hasLater.value && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 90
   return true
 }
 
@@ -368,6 +385,8 @@ function settleEnd(seq: number): void {
     if (!view.sub) pendingPlace.value = null
     quietUntil = performance.now() + 150
     node.scrollTop = endTop(node)
+    scrolledHeight = node.scrollHeight
+    scrolledTop = node.scrollTop
     nearBottom.value = true
     requestAnimationFrame(() => {
       if (seq !== endSeq || scrollEl.value !== node) return
@@ -381,6 +400,8 @@ function settleEnd(seq: number): void {
       }
       quietUntil = performance.now() + 150
       node.scrollTop = endTop(node)
+      scrolledHeight = node.scrollHeight
+      scrolledTop = node.scrollTop
       nearBottom.value = true
     })
   })
@@ -555,7 +576,8 @@ function layoutTail(): void {
   } else if (landedAbove && performance.now() < settlingUntil) {
     settlingUntil = 0
     scrollToEnd()
-  } else if (nearBottom.value && performance.now() >= settlingUntil) {
+  } else if (nearBottom.value && (performance.now() >= settlingUntil || endTop(sc) - sc.scrollTop >= 80)) {
+    settlingUntil = 0
     scrollToEnd()
   }
   // a streaming turn resizes the column every few frames: the ticks follow
@@ -600,6 +622,8 @@ function resetView(): void {
   floor = 0
   lent = 0
   laidEnd = 0
+  scrolledHeight = 0
+  scrolledTop = 0
   turnEnded = false
   seenPrompt = lastPromptId.value
   void nextTick(() => {
@@ -730,6 +754,8 @@ function jumpToStart(): void {
 
 function jumpToEnd(): void {
   if (!view.sub && hasLater.value) return void goToEnd()
+  nearBottom.value = true
+  if (state.sessionId) rememberPlace(state.sessionId, null)
   scrollToEnd(true)
 }
 

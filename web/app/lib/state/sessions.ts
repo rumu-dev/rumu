@@ -32,7 +32,7 @@ import { isUnseen, sessionStatus } from './derived'
 import { addTab, dropTab, keepTab, pruneTabs, tabStates, tabs, trimTabs } from './tabs'
 import { state } from './state'
 import { fetchTree, findAgentChild, goToEnd, loadPath, moveHead, replaceTree } from './tree'
-import { takePlace } from './scrollPlace'
+import { peekPlace, takePlace } from './scrollPlace'
 import { forgetFold, noteOpened } from './fold'
 import { openAgentView } from './branchView'
 import { focusTarget, requestComposerFocus, toast, withStop } from './ui'
@@ -174,9 +174,10 @@ export async function openSession(
   }
   watchSession(id)
   try {
-    const tree = await fetchTree(id, takePlace(id)?.node)
+    const tree = await fetchTree(id, peekPlace(id)?.node)
     if (seq !== openSeq) return false
     if (state.sessionId !== tree.session.id) {
+      takePlace(tree.session.id)
       if (state.sessionId) leaveTab(state.sessionId)
       // An address being followed names the view itself.
       enterTab(tree.session.id, opts.history === 'none')

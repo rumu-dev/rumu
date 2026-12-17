@@ -45,11 +45,20 @@ export const pendingPlace = shallowRef<(ScrollPlace & { session: SessionId }) | 
 
 let loaded = false
 
+/** The place `session` would open at, without claiming it yet. */
+export function peekPlace(session: SessionId): ScrollPlace | null {
+  if (loaded && !tabs.ids.includes(session)) return null
+  return places()[session] ?? null
+}
+
 /** The first open after the page loads, or of a session with its tab open:
  *  `session`'s remembered place, which its view then opens at
  *  (`pendingPlace`). Other opens land at the end. */
 export function takePlace(session: SessionId): ScrollPlace | null {
-  if (loaded && !tabs.ids.includes(session)) return null
+  if (loaded && !tabs.ids.includes(session)) {
+    pendingPlace.value = null
+    return null
+  }
   loaded = true
   const place = places()[session] ?? null
   pendingPlace.value = place ? { ...place, session } : null
