@@ -4,6 +4,7 @@
 //! sees from then on.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use rumu_core::{
     AttachmentKind, BranchId, CompactReason, Compaction, Content, ModelPick, Node, NodeBody, Role,
@@ -12,7 +13,11 @@ use rumu_core::{
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-use crate::{Budget, Kernel, LlmError, LlmResponse, Result};
+use crate::{Budget, Delta, Kernel, LlmError, LlmResponse, Result};
+
+/// How long between two `compact.progress` pushes: the line's count ticks
+/// a few times a second, not with every delta.
+const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 
 /// Window assumed when neither the provider's override nor the catalog
 /// knows the model's.
@@ -382,15 +387,48 @@ impl Kernel {
         // on every way out.
         {
             let mut inner = self.inner.lock().unwrap();
-            inner
-                .compacting
-                .insert(branch.clone(), (before, std::time::Instant::now()));
+            inner.compacting.insert(
+                branch.clone(),
+                crate::Compacting {
+                    before,
+                    since: Instant::now(),
+                    tokens: 0,
+                    told: None,
+                },
+            );
             self.push(
                 "compact.started",
                 json!({ "branch": branch, "reason": reason, "before": before }),
             );
         }
         let clear = Clear(self, branch);
+
+        // How much the model has generated for the summary, told to the
+        // client as it streams: a summary takes as long as it takes, and
+        // a count that moves says it is moving. Counted under the lock,
+        // like the deltas of a turn. Both ways of asking count towards it.
+        let on_delta: crate::OnDelta = {
+            let k = self.clone();
+            let dbranch = branch.clone();
+            Arc::new(move |d: Delta| {
+                let mut inner = k.inner.lock().unwrap();
+                let Some(c) = inner.compacting.get_mut(&dbranch) else {
+                    return;
+                };
+                c.tokens += match d {
+                    Delta::Text(t) => text_tokens(&t),
+                    Delta::Reasoning(r) => text_tokens(&r),
+                    Delta::ToolArgs { .. } => 0,
+                };
+                if c.told.is_none_or(|at| at.elapsed() >= PROGRESS_EVERY) {
+                    c.told = Some(Instant::now());
+                    k.push(
+                        "compact.progress",
+                        json!({ "branch": dbranch, "tokens": c.tokens }),
+                    );
+                }
+            })
+        };
 
         let tail = at.map(|i| &view[i]);
         let ask = instruction(tail, focus);
@@ -407,7 +445,7 @@ impl Kernel {
                 &registry.system,
                 &registry.tools,
                 &nodes,
-                None,
+                Some(on_delta.clone()),
             );
             let resp = tokio::select! {
                 _ = token.cancelled() => return Ok(false),
@@ -426,7 +464,10 @@ impl Kernel {
                 } else {
                     pick(&model)
                 };
-                match self.standalone(by, summarized, &ask, w, token).await? {
+                match self
+                    .standalone(by, summarized, &ask, w, token, on_delta.clone())
+                    .await?
+                {
                     Some(r) => r,
                     None => return Ok(false),
                 }
@@ -515,6 +556,7 @@ impl Kernel {
         ask: &str,
         window: u64,
         token: &CancellationToken,
+        on_delta: crate::OnDelta,
     ) -> Result<Option<(String, String)>> {
         let full = transcript(nodes);
         let room = window
@@ -532,9 +574,13 @@ impl Kernel {
         let mut last = None;
         for share in [1.0, 0.7, 0.5, 0.35] {
             let request = [note(format!("{}\n\n{ask}", fits(share)))];
-            let call = self
-                .llm
-                .complete(pick, SUMMARIZER_SYSTEM, &[], &request, None);
+            let call = self.llm.complete(
+                pick,
+                SUMMARIZER_SYSTEM,
+                &[],
+                &request,
+                Some(on_delta.clone()),
+            );
             let resp = tokio::select! {
                 _ = token.cancelled() => return Ok(None),
                 r = call => r,

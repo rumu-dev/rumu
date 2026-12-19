@@ -342,7 +342,12 @@ export function startApp(): void {
   rumu.onPush('turn.error', (p) => onTurnError(p as unknown as TurnErrorPush))
   rumu.onPush('compact.started', (p) => {
     const { branch, before } = p as unknown as TurnPush & { before?: number }
-    state.compacting[branch] = { since: Date.now(), before: before ?? 0 }
+    state.compacting[branch] = { since: Date.now(), before: before ?? 0, tokens: 0 }
+  })
+  rumu.onPush('compact.progress', (p) => {
+    const { branch, tokens } = p as unknown as { branch: BranchId; tokens: number }
+    const c = state.compacting[branch]
+    if (c) c.tokens = tokens
   })
   rumu.onPush('compact.done', (p) => {
     delete state.compacting[(p as unknown as TurnPush).branch]

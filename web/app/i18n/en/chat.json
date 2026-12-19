@@ -342,6 +342,7 @@
     "line": "Context compacted · {before} → {after} tok",
     "live": "Compacting context · {took}",
     "liveSized": "Compacting context · {before} tok · {took}",
+    "liveProgress": "Compacting context · {before} tok · {done} tok written · {took}",
     "nothing": "Nothing to compact yet",
     "show": "Show summary",
     "hide": "Hide summary"

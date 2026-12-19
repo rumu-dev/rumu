@@ -5,7 +5,8 @@
 //
 // While the summary is being written (`live`), the line is drawn where it
 // will land: coral pulses run along both rules into the middle, the label
-// saying how big the view was and how long it has taken. A line that has
+// saying how big the view was, how much of the summary is written, and how
+// long it has taken. A line that has
 // just been written takes over from it with the pulse let go outwards and
 // the size counting down to the one after.
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
@@ -17,7 +18,7 @@ import type { Node } from '../../lib/types'
 import { fmtThought } from '../../lib/util'
 import Icon from '../ui/Icon.vue'
 
-const props = defineProps<{ node?: Node; live?: { since: number; before: number } }>()
+const props = defineProps<{ node?: Node; live?: { since: number; before: number; tokens: number } }>()
 
 /** A line written this recently is the one the live line just became. */
 const FRESH_MS = 4000
@@ -68,9 +69,12 @@ onBeforeUnmount(() => {
 const liveLabel = computed(() => {
   const l = props.live!
   const took = fmtThought(Math.max(0, now.value - l.since))
-  return l.before
-    ? t('chat.compaction.liveSized', { before: tokens.format(l.before), took })
-    : t('chat.compaction.live', { took })
+  const args = { took, before: l.before ? tokens.format(l.before) : '', done: tokens.format(l.tokens) }
+  return l.tokens > 0
+    ? t('chat.compaction.liveProgress', args)
+    : l.before
+      ? t('chat.compaction.liveSized', args)
+      : t('chat.compaction.live', args)
 })
 </script>
 

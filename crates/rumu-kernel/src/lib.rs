@@ -173,6 +173,20 @@ pub struct LiveCompaction {
     pub before: u64,
     /// How long it has run, in ms, as of the snapshot.
     pub elapsed: u64,
+    /// What the model has generated for the summary so far (`compact.progress`).
+    #[serde(default)]
+    pub tokens: u64,
+}
+
+/// A compaction under way on a branch (see [`Kernel::live_turns`]).
+#[derive(Debug)]
+pub(crate) struct Compacting {
+    pub before: u64,
+    pub since: std::time::Instant,
+    /// Tokens generated for the summary so far.
+    pub tokens: u64,
+    /// When the last `compact.progress` went out.
+    pub told: Option<std::time::Instant>,
 }
 
 pub(crate) struct Inner {
@@ -181,8 +195,8 @@ pub(crate) struct Inner {
     /// What the model call in flight on a branch has streamed so far (the
     /// sum of its `llm.delta` pushes), until its Assistant node lands.
     pub streaming: HashMap<BranchId, Streamed>,
-    /// The compaction under way per branch: its size before and its start.
-    pub compacting: HashMap<BranchId, (u64, std::time::Instant)>,
+    /// The compaction under way per branch.
+    pub compacting: HashMap<BranchId, Compacting>,
     /// Per branch with a tool batch under way: cancelled when the user moves
     /// its foreground calls to the background ([`Kernel::move_to_background`]);
     /// dropped when the batch ends.
@@ -453,14 +467,11 @@ impl Kernel {
                 .keys()
                 .map(|b| {
                     let mut streamed = inner.streaming.get(b).cloned().unwrap_or_default();
-                    streamed.compacting =
-                        inner
-                            .compacting
-                            .get(b)
-                            .map(|&(before, since)| LiveCompaction {
-                                before,
-                                elapsed: since.elapsed().as_millis() as u64,
-                            });
+                    streamed.compacting = inner.compacting.get(b).map(|c| LiveCompaction {
+                        before: c.before,
+                        elapsed: c.since.elapsed().as_millis() as u64,
+                        tokens: c.tokens,
+                    });
                     (b.clone(), streamed)
                 })
                 .collect()

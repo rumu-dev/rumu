@@ -206,6 +206,7 @@ export interface TimelineCompactingEntry {
   kind: 'compacting'
   since: number
   before: number
+  tokens: number
 }
 export type TimelineEntry =
   TimelineUserEntry | TimelineContextEntry | TimelineGroup | TimelineCompactionEntry | TimelineCompactingEntry

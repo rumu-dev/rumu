@@ -203,7 +203,9 @@ usual tail.
   `Context compacted · 182K → 24K tok`. It opens to the summary.
 - While it runs (`compact.started { before }` until `compact.done`), the
   divider is drawn live where the line will land, with the size before and
-  the time so far; done, the size counts down to the one after.
+  the time so far; done, the size counts down to the one after. As the
+  summary streams, `compact.progress { tokens }` (at most every 250ms)
+  says how much the model has generated, and the live label counts along.
   `compact.failed` is a toast (the turn carries on uncompacted), and so is
   `compact.skipped`: a manual compaction found nothing to summarize.
 - The `compact` role is picked in Settings → Defaults.

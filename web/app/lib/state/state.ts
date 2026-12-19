@@ -199,8 +199,9 @@ const initial = {
   retrying: {} as Record<BranchId, RetryState>,
   /** Branches whose context is being compacted (`compact.started` until
    * `compact.done`/`compact.failed` or the turn's end): since when (ms),
-   * and the view's size before, tokens. */
-  compacting: {} as Record<BranchId, { since: number; before: number }>,
+   * the view's size before, tokens, and how many tokens the summary has
+   * generated so far (`compact.progress`). */
+  compacting: {} as Record<BranchId, { since: number; before: number; tokens: number }>,
 
   /** Live foreground tool output, keyed by `${branch}:${call_id}`; `at` is
    * when the last piece arrived (a call silent too long reads as stalled). */

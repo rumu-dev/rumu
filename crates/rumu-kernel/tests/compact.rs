@@ -22,6 +22,9 @@ struct Scripted {
     context: Option<u64>,
     /// When set, every call waits for a permit before replying.
     gate: Option<Arc<tokio::sync::Semaphore>>,
+    /// When set, the reply's text is streamed in 16-char chunks, with this
+    /// much pause before each.
+    trickle: Option<std::time::Duration>,
 }
 
 impl Scripted {
@@ -31,6 +34,7 @@ impl Scripted {
             seen: Mutex::new(vec![]),
             context,
             gate: None,
+            trickle: None,
         })
     }
 
@@ -57,11 +61,22 @@ impl Llm for Scripted {
         if let Some(gate) = &self.gate {
             gate.acquire().await.unwrap().forget();
         }
-        self.replies
+        let r = self
+            .replies
             .lock()
             .unwrap()
             .pop_front()
-            .expect("an unscripted model call")
+            .expect("an unscripted model call");
+        if let (Some(cb), Some(delay)) = (&_on_delta, self.trickle)
+            && let Ok(resp) = &r
+        {
+            let chars: Vec<char> = resp.text.chars().collect();
+            for chunk in chars.chunks(16) {
+                tokio::time::sleep(delay).await;
+                cb(rumu_kernel::Delta::Text(chunk.iter().collect()));
+            }
+        }
+        r
     }
 
     fn budget(&self, _pick: ModelPick<'_>) -> Budget {
@@ -339,4 +354,54 @@ async fn a_compaction_under_way_shows_in_the_live_snapshot() {
     assert_eq!(wait_turn(&mut rx).await["method"], "turn.done");
     let live = kernel.live_turns(&session).unwrap();
     assert!(live.get(&branch).is_none_or(|s| s.compacting.is_none()));
+}
+
+#[tokio::test]
+async fn a_compaction_reports_how_much_of_the_summary_is_written() {
+    // ASCII only, so each 16-char chunk is exactly 4 tokens (the text is
+    // `text_tokens`-counted, as the line's other numbers are).
+    let text = "<summary>\n".to_owned() + &"g".repeat(800) + "\n</summary>";
+    let llm = Arc::new(Scripted {
+        trickle: Some(std::time::Duration::from_millis(60)),
+        ..Arc::into_inner(Scripted::new(
+            None,
+            vec![reply("one", 0), reply("two", 0), reply(&text, 0)],
+        ))
+        .unwrap()
+    });
+    let (kernel, branch, mut rx) = setup(llm).await;
+    turn(&kernel, &branch, &mut rx, "first").await;
+    turn(&kernel, &branch, &mut rx, "second").await;
+    kernel.compact(&branch, None).await.unwrap();
+
+    let mut counts = vec![];
+    let mut snapshot = None;
+    loop {
+        let v = rx.recv().await.unwrap();
+        match v["method"].as_str().unwrap() {
+            "compact.progress" => counts.push(v["params"]["tokens"].as_u64().unwrap()),
+            "compact.started" => {
+                let session = kernel.branch_path(&branch).unwrap().0[0].session.clone();
+                snapshot = kernel
+                    .live_turns(&session)
+                    .unwrap()
+                    .remove(&branch)
+                    .unwrap()
+                    .compacting;
+            }
+            "turn.done" => break,
+            _ => {}
+        }
+    }
+    // 52 chunks: the first push is the first chunk's 4 tokens, then one per
+    // few chunks (at most every 250ms).
+    assert_eq!(counts.first(), Some(&4));
+    assert!(counts.len() >= 2, "{counts:?}");
+    assert!(counts.windows(2).all(|w| w[0] < w[1]), "{counts:?}");
+    assert!(counts.iter().all(|c| *c <= 205), "{counts:?}");
+    assert!(*counts.last().unwrap() >= 100, "{counts:?}");
+    // The snapshot taken when it started had nothing yet.
+    let snapshot = snapshot.expect("compacting");
+    assert_eq!(snapshot.tokens, 0);
+    assert!(snapshot.elapsed < 1_000, "{}", snapshot.elapsed);
 }

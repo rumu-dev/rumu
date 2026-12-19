@@ -103,8 +103,8 @@ export function syncLive(tree: SessionTreeResult): void {
     const live = tree.live[id]
     state.busy[id] = !!live
     if (live?.compacting) {
-      const { before, elapsed } = live.compacting
-      state.compacting[id] = { since: Date.now() - elapsed, before }
+      const { before, elapsed, tokens } = live.compacting
+      state.compacting[id] = { since: Date.now() - elapsed, before, tokens }
     } else delete state.compacting[id]
     if (!live) {
       delete state.deltas[id]
