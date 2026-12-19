@@ -887,6 +887,10 @@
     font-size: var(--text-meta);
     line-height: 1.625;
     color: var(--ink-2);
+    /* the full column, whatever the text: the box sits in a flex column
+     * that aligns its children to flex-start, so without this it hugs its
+     * longest line — most visible live, where the text so far is short */
+    width: 100%;
   }
 
   /* An opened activity run (ActivityRun): its thoughts and tool boxes in
