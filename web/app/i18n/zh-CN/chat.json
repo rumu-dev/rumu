@@ -69,7 +69,10 @@
   "image": {
     "open": "查看图片",
     "close": "关闭图片",
-    "alt": "图片"
+    "alt": "图片",
+    "zoomIn": "放大",
+    "zoomOut": "缩小",
+    "zoomReset": "还原缩放"
   },
   "file": {
     "download": "下载 {name}",

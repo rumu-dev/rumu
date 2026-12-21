@@ -69,7 +69,10 @@
   "image": {
     "open": "Open image",
     "close": "Close image",
-    "alt": "image"
+    "alt": "image",
+    "zoomIn": "Zoom in",
+    "zoomOut": "Zoom out",
+    "zoomReset": "Reset zoom"
   },
   "file": {
     "download": "Download {name}",

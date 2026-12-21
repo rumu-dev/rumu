@@ -22,6 +22,7 @@ import { renderMarkdown } from '../../lib/markdown'
 import { toast } from '../../lib/state/ui'
 import { copyText, fmtBytes, workspaceLabel } from '../../lib/util'
 import Icon from '../ui/Icon.vue'
+import ZoomableImage from '../ui/ZoomableImage.vue'
 import FileView from './FileView.vue'
 import PanelBack from './PanelBack.vue'
 
@@ -181,19 +182,13 @@ function onDownload(): void {
           :srcdoc="page"
           :title="artifact.title"
         />
-        <div v-else-if="artifact.kind === 'svg'" class="flex min-h-full items-center justify-center p-6">
-          <img :src="svg" :alt="artifact.title" class="max-h-full max-w-full" />
+        <div v-else-if="artifact.kind === 'svg'" class="absolute inset-0">
+          <ZoomableImage :key="artifact.hash" :src="svg" :alt="artifact.title" />
         </div>
         <div v-else class="md mx-auto max-w-[72ch] px-6 py-5" v-html="markdown" />
       </template>
-      <div v-else-if="artifact.kind === 'image'" class="flex min-h-full items-center justify-center p-6">
-        <img
-          :key="artifact.hash"
-          :src="url"
-          :alt="artifact.title"
-          class="max-h-full max-w-full"
-          @error="failed = true"
-        />
+      <div v-else-if="artifact.kind === 'image'" class="absolute inset-0">
+        <ZoomableImage :key="artifact.hash" :src="url" :alt="artifact.title" @error="failed = true" />
       </div>
       <div v-else-if="artifact.kind === 'audio'" class="flex min-h-full items-center justify-center p-6">
         <audio :key="artifact.hash" :src="url" controls class="w-full max-w-[480px]" @error="failed = true" />
