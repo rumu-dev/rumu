@@ -4,9 +4,8 @@
 // answer text, the steps' reasoning and tool calls form one ActivityRun: open
 // while it is the turn's frontier, folded to a summary line once the model
 // moves on, its edits standing outside the fold. While the turn runs, its
-// frontier always carries the live dot: the trailing activity run (its
-// running calls included), the streaming text's caret, or — while it waits on
-// the model — a "working…" line of its own.
+// frontier carries the mascot on the last work disclosure or, before
+// there is one, on a waiting line. Streaming text has its own caret.
 // One muted meta line at the bottom:
 // usage and the files the turn changed stay visible (hover usage for the
 // full request/turn breakdown);
@@ -32,6 +31,7 @@ import MessageMenu from './MessageMenu.vue'
 import ReplyText from './ReplyText.vue'
 import StreamText from './StreamText.vue'
 import UsageHud from './UsageHud.vue'
+import WorkCat from './WorkCat.vue'
 
 const props = withDefaults(defineProps<{ group: TimelineGroup; live?: boolean; prompt?: Node | null }>(), {
   live: false,
@@ -157,13 +157,11 @@ watch(
 )
 onBeforeUnmount(() => retryTimer && clearInterval(retryTimer))
 
-/** The live turn waits on the model: no call runs and the step has streamed
- * nothing yet — so the dot needs a line of its own ("working…"): beside the
- * mascot before anything shows, else at the end. */
+/** Between model calls and before the first token. */
 const idle = computed(() => {
   if (!props.live || retrying.value || compacting.value || running.value) return false
   const d = activeDelta.value
-  return !d?.reasoning && !d?.text
+  return !d?.hasReasoning && !d?.hasText
 })
 
 /** The items to show: while it waits on the model, a trailing run of only
@@ -176,25 +174,12 @@ const items = computed(() => {
   return idle.value && silent ? props.group.items.slice(0, -1) : props.group.items
 })
 
-/** Nothing shows below the mascot yet: "working…" goes beside it. */
-const bare = computed(() => !items.value.length && !props.group.assistants.length)
+/** A trailing activity keeps its own marker while waiting for the next call. */
+const frontier = computed(() => props.live && !retrying.value && !compacting.value)
 </script>
 
 <template>
   <div class="group/agroup flex min-w-0 flex-col gap-2">
-    <span v-if="retrying" v-enter="'enter-fade'" class="working-line tabular-nums" :title="retrying.message">
-      <span class="dot-live size-1.5 rounded-full bg-brand" />{{
-        t('chat.assistant.retrying', {
-          attempt: retrying.attempt,
-          max: retrying.max,
-          seconds: retryLeft,
-        })
-      }}
-    </span>
-    <span v-else-if="idle && bare" v-enter="'enter-fade'" class="working-line">
-      <span class="dot-live size-1.5 rounded-full bg-brand" />{{ t('chat.assistant.working') }}
-    </span>
-
     <!-- keyed from the window start a turn opened at, if any: the rest of
          the turn loads above it -->
     <template v-for="(item, i) in items" :key="i - (group.seamAt ?? 0)">
@@ -203,7 +188,7 @@ const bare = computed(() => !items.value.length && !props.group.assistants.lengt
         v-else-if="item.kind === 'activity'"
         v-enter="'enter-fade'"
         :steps="item.steps"
-        :live="live && !idle && i === items.length - 1"
+        :live="frontier && i === items.length - 1"
         :current="live && i === items.length - 1"
       />
       <ArtifactCard v-else-if="item.kind === 'artifact'" v-enter="'enter-fade'" :node="item.node" />
@@ -220,8 +205,14 @@ const bare = computed(() => !items.value.length && !props.group.assistants.lengt
       <ReplyText v-else-if="item.node" :node="item.node" />
     </template>
 
-    <span v-if="idle && !bare" v-enter="'enter-fade'" class="working-line">
-      <span class="dot-live size-1.5 rounded-full bg-brand" />{{ t('chat.assistant.working') }}
+    <span v-if="retrying" v-enter="'enter-fade'" class="working-line tabular-nums" :title="retrying.message">
+      <WorkCat phase="waiting" />
+      {{ t('chat.assistant.retrying', { attempt: retrying.attempt, max: retrying.max, seconds: retryLeft }) }}
+    </span>
+    <span v-else-if="idle && items.at(-1)?.kind !== 'activity'" v-enter="'enter-fade'" class="working-line">
+      <WorkCat phase="waiting" />
+      <span aria-hidden="true" class="text-title tracking-widest">···</span>
+      <span class="sr-only">{{ t('chat.assistant.working') }}</span>
     </span>
 
     <!-- meta line: usage stays visible; actions reveal on hover once finished -->

@@ -102,8 +102,7 @@ const label = computed(() => {
       :aria-expanded="open"
       @click="toggle"
     >
-      <span v-if="thinking" class="dot-live size-1.5 rounded-full bg-brand" />
-      <Icon v-else name="brain" :size="12" />
+      <slot><Icon name="brain" :size="12" /></slot>
       {{ label }}
       <Icon name="chevron" :size="12" class="reason-chevron" :class="{ 'rotate-90': open }" />
     </button>

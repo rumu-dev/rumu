@@ -4,17 +4,12 @@
 // The slot replaces the conversation — the chat puts its other views there —
 // and gets the composer, where the rail stops. The side questions card
 // floats over the conversation (not over the chat's other views).
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { t } from '../../i18n'
-import { connected, moveToBackground, state, useBranchView } from '../../lib/store'
-import { openPage } from '../../lib/router'
-import { assistantCat } from '../../lib/assistantFace'
-import type { CatState } from '../../lib/cat'
-import RumuCat from '../brand/RumuCat.vue'
+import { moveToBackground, state, useBranchView } from '../../lib/store'
 import Composer from './Composer.vue'
 import ConversationView from './ConversationView.vue'
 import SelectionBar from './SelectionBar.vue'
-import SessionProject from './SessionProject.vue'
 import SidePop from './SidePop.vue'
 import TasksPanel from './TasksPanel.vue'
 import PluginStatus from '../plugins/PluginStatus.vue'
@@ -36,32 +31,6 @@ const composer = ref<InstanceType<typeof Composer> | null>(null)
 function composerRoot(): HTMLElement | null {
   return composerEl.value as unknown as HTMLElement | null
 }
-
-/** The open session's assistant, shown beside the project pill above the
- *  composer so both session scope controls stay paired as on the landing page. */
-const scope = computed(() => {
-  const s = state.session
-  if (!s || view.sub || view.side) return null
-  const assistant = state.assistants.find((a) => a.id === s.assistant)
-  return {
-    assistant: s.assistant,
-    assistantName: assistant?.name ?? s.assistant.slice(0, 8),
-    cat: assistantCat(assistant ?? { id: s.assistant }),
-  }
-})
-
-const catState = computed<CatState>(() => {
-  if (!connected.value) return 'offline'
-  if (view.busy.value) {
-    const d = view.delta.value
-    return d?.text || d?.calls.length ? 'working' : d?.reasoning ? 'thinking' : 'waiting'
-  }
-  return 'idle'
-})
-
-const catPose = computed(() =>
-  connected.value && !view.busy.value && view.owed.value ? { squint: 1, grey: 0.5 } : undefined,
-)
 </script>
 
 <template>
@@ -119,22 +88,6 @@ const catPose = computed(() =>
       </div>
       <!-- the plugins' status items, about the session shown -->
       <PluginStatus v-if="!view.sub" />
-      <!-- the open session's assistant (live mascot) and project selector -->
-      <div
-        v-if="scope"
-        class="mx-auto mb-1.5 flex w-full max-w-[var(--col-max)] min-w-0 items-center gap-1.5 px-1.5"
-      >
-        <button
-          type="button"
-          class="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-surface-2 py-1 pr-2.5 pl-2 text-meta font-semibold text-ink-2 transition-colors hover:text-ink"
-          :title="scope.assistantName"
-          @click="openPage('assistants', scope.assistant)"
-        >
-          <RumuCat :state="catState" :pose="catPose" :cat="scope.cat" :size="18" class="flex-none" />
-          <span class="truncate">{{ scope.assistantName }}</span>
-        </button>
-        <SessionProject />
-      </div>
       <!-- background tasks of this branch: a tab on the composer's edge -->
       <TasksPanel />
       <Composer ref="composer" />

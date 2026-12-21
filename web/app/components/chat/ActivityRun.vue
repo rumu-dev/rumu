@@ -52,6 +52,7 @@ import RecallList from './RecallList.vue'
 import RunningTools from './RunningTools.vue'
 import ThoughtStep from './ThoughtStep.vue'
 import ToolList from './ToolList.vue'
+import WorkCat from './WorkCat.vue'
 
 const props = withDefaults(defineProps<{ steps: ActivityStep[]; live?: boolean; current?: boolean }>(), {
   live: false,
@@ -258,7 +259,9 @@ function foldFromFoot(): void {
 
 <template>
   <div v-if="!folds" class="flex min-w-0 flex-col gap-2">
-    <ThoughtStep v-for="t in thoughts" :key="t.node?.id ?? 'thought:live'" :node="t.node" />
+    <ThoughtStep v-for="(t, i) in thoughts" :key="t.node?.id ?? 'thought:live'" :node="t.node">
+      <WorkCat v-if="live && i === thoughts.length - 1" :phase="thinking ? 'thinking' : 'waiting'" />
+    </ThoughtStep>
   </div>
   <div v-else class="flex min-w-0 flex-col items-start">
     <div class="flex max-w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
@@ -271,7 +274,7 @@ function foldFromFoot(): void {
         :aria-expanded="open"
         @click="toggleOpen"
       >
-        <span v-if="live" class="dot-live size-1.5 flex-none rounded-full bg-brand" />
+        <WorkCat v-if="live" :phase="running ? 'working' : thinking ? 'thinking' : 'waiting'" />
         <Icon
           v-else-if="!views.length"
           :name="thoughts.length ? 'brain' : 'memory'"

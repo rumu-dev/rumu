@@ -25,11 +25,13 @@
 // composer are centered together.
 import { computed } from 'vue'
 import { t } from '../../i18n'
+import { assistantCat } from '../../lib/assistantFace'
 import { connected, isBusy, state } from '../../lib/store'
 import { layout, toggleSidebar } from '../../lib/layout'
 import { openArtifact } from '../../lib/artifacts'
 import { openPanelOf } from '../../lib/plugins'
 import { SIDE_SHEET } from '../../lib/motion'
+import { openPage } from '../../lib/router'
 import BranchChat from './BranchChat.vue'
 import CardDrawer from './CardDrawer.vue'
 import Composer from './Composer.vue'
@@ -40,11 +42,13 @@ import BranchGraph from './BranchGraph.vue'
 import ViewTabs from './ViewTabs.vue'
 import Welcome from './Welcome.vue'
 import SessionPickers from './SessionPickers.vue'
+import SessionProject from './SessionProject.vue'
 import SessionTabs from './SessionTabs.vue'
 import AgentPanel from './AgentPanel.vue'
 import ArtifactPanel from './ArtifactPanel.vue'
 import TaskOutputPanel from './TaskOutputPanel.vue'
 import PluginPanel from '../plugins/PluginPanel.vue'
+import AssistantAvatar from '../brand/AssistantAvatar.vue'
 import RumuMark from '../brand/RumuMark.vue'
 import Icon from '../ui/Icon.vue'
 
@@ -61,6 +65,18 @@ const side = computed(() => {
   if (state.taskDetail && state.tasks[state.taskDetail]) return 'task'
   if (state.sessionId && openPanelOf()) return 'plugin'
   return null
+})
+
+/** The open session's assistant, by name. */
+const scope = computed(() => {
+  const s = state.session
+  if (!s) return null
+  const assistant = state.assistants.find((a) => a.id === s.assistant)
+  return {
+    assistant: s.assistant,
+    assistantName: assistant?.name ?? s.assistant.slice(0, 8),
+    cat: assistantCat(assistant ?? { id: s.assistant }),
+  }
 })
 </script>
 
@@ -97,6 +113,25 @@ const side = computed(() => {
               leave-active-class="transition duration-150"
               leave-to-class="opacity-0"
             >
+              <button
+                v-if="scope"
+                :key="scope.assistant"
+                type="button"
+                class="-my-1 flex flex-none items-center rounded-[9px] transition-transform duration-200 ease-soft hover:-translate-y-px"
+                :title="scope.assistantName"
+                :aria-label="scope.assistantName"
+                @click="openPage('assistants', scope.assistant)"
+              >
+                <AssistantAvatar :id="scope.assistant" :cat="scope.cat" :size="24" />
+              </button>
+            </Transition>
+            <Transition
+              mode="out-in"
+              enter-active-class="transition duration-300 ease-soft"
+              enter-from-class="translate-y-1 opacity-0"
+              leave-active-class="transition duration-150"
+              leave-to-class="opacity-0"
+            >
               <span
                 :key="state.sessionId ?? ''"
                 class="min-w-0 truncate text-title font-bold"
@@ -124,6 +159,20 @@ const side = computed(() => {
           </div>
           <div v-if="state.sessionId" class="flex gap-4 lg:h-9.75 lg:items-end">
             <ViewTabs class="flex-none" />
+            <span class="ml-auto flex min-w-0 items-center gap-1.5 pb-1.5">
+              <!-- wide, the title row is gone: who the session runs as sits here -->
+              <button
+                v-if="scope"
+                type="button"
+                class="scope-tag max-lg:hidden"
+                :title="scope.assistantName"
+                @click="openPage('assistants', scope.assistant)"
+              >
+                <AssistantAvatar :id="scope.assistant" :cat="scope.cat" :size="14" />
+                <span class="truncate">{{ scope.assistantName }}</span>
+              </button>
+              <SessionProject />
+            </span>
           </div>
         </header>
 

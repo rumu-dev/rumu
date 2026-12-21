@@ -1,9 +1,9 @@
 <script setup lang="ts">
-// The open session's project selector, above the composer beside the assistant
-// pill (mirroring the landing page's SessionPickers): opens a menu to move the
-// session to another project, leave its own, open project settings, or promote
-// an unassigned session into a new project. Shows an inline undo chip when the
-// session was attached automatically.
+// The open session's project, beside its view tabs: its chip (seal and
+// name; it opens the project's page) when it is in one, an inline undo button
+// when the session was attached automatically, and a menu that moves it to
+// another project, leaves its own, or promotes an unassigned session into a
+// new project.
 import { computed } from 'vue'
 import { t } from '../../i18n'
 import { moveSession, startPromoteSession, state } from '../../lib/store'
@@ -30,11 +30,6 @@ function undoAuto(): void {
   if (info.value) void moveSession(info.value.id, null, true)
 }
 
-function settings(close: () => void): void {
-  close()
-  if (id.value) openPage('projects', id.value)
-}
-
 function promote(close: () => void): void {
   close()
   if (!info.value) return
@@ -44,37 +39,44 @@ function promote(close: () => void): void {
 
 <template>
   <span class="flex min-w-0 items-center gap-1">
-    <Popover :label="t('chat.header.project')" placement="top-start">
+    <button
+      v-if="id"
+      type="button"
+      class="scope-tag"
+      :title="t('chat.sidebar.projectSettings')"
+      @click="openPage('projects', id)"
+    >
+      <ProjectSeal v-if="project" :project="project" :size="14" />
+      <Icon v-else name="mount" :size="13" class="flex-none text-tool" />
+      <span class="truncate">{{ project?.name ?? id.slice(0, 8) }}</span>
+    </button>
+    <button
+      v-if="autoAttached"
+      type="button"
+      class="flex-none rounded-control px-1.5 py-0.5 text-micro font-semibold text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink"
+      :title="t('chat.header.undoAutoProjectTitle')"
+      @click="undoAuto"
+    >
+      {{ t('chat.header.undoAutoProject') }}
+    </button>
+    <Popover :label="t('chat.header.project')" placement="bottom-end">
       <template #trigger="{ open, toggle }">
         <button
           type="button"
-          class="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-surface-2 py-1 pr-2 pl-2.5 text-meta font-semibold text-ink-2 transition-colors hover:text-ink"
-          :class="{ 'text-ink': open }"
+          class="icon-btn size-6 flex-none"
+          :class="{ 'bg-surface-2 text-ink': open }"
           :title="t('chat.header.moveProject')"
+          :aria-label="t('chat.header.moveProject')"
           :aria-expanded="open"
           @click="toggle"
         >
-          <ProjectSeal v-if="project" :project="project" :size="16" />
-          <Icon v-else name="mount" :size="14" class="flex-none text-ink-3" />
-          <span class="truncate">{{
-            id ? (project?.name ?? id.slice(0, 8)) : t('chat.newSession.noProject')
-          }}</span>
-          <Icon name="down" :size="12" class="flex-none text-ink-3" />
+          <Icon :name="id ? 'edit' : 'plus'" :size="13" />
         </button>
       </template>
       <template #default="{ close }">
         <div class="panel-head">{{ t('chat.header.project') }}</div>
         <ProjectChoices :selected="id" @pick="pick($event, close)" />
-        <template v-if="id">
-          <div class="my-1 border-t border-line-soft" />
-          <button type="button" class="menu-item" @click="settings(close)">
-            <Icon name="settings" :size="13" class="flex-none text-ink-3" />
-            <span class="truncate text-secondary font-medium text-ink">{{
-              t('chat.sidebar.projectSettings')
-            }}</span>
-          </button>
-        </template>
-        <template v-else-if="info">
+        <template v-if="!id && info">
           <div class="my-1 border-t border-line-soft" />
           <button type="button" class="menu-item" @click="promote(close)">
             <Icon name="plus" :size="13" class="flex-none text-brand" />
@@ -85,14 +87,5 @@ function promote(close: () => void): void {
         </template>
       </template>
     </Popover>
-    <button
-      v-if="autoAttached"
-      type="button"
-      class="flex-none rounded-control px-1.5 py-0.5 text-micro font-semibold text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink"
-      :title="t('chat.header.undoAutoProjectTitle')"
-      @click="undoAuto"
-    >
-      {{ t('chat.header.undoAutoProject') }}
-    </button>
   </span>
 </template>
