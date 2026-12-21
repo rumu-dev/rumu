@@ -4,7 +4,7 @@
 // Picking one moves the session's main line to it.
 import { computed } from 'vue'
 import { t } from '../../i18n'
-import { isBusy, moveHead, siblingAlternatives } from '../../lib/store'
+import { forkPoint, isBusy, moveHead, siblingAlternatives } from '../../lib/store'
 import type { NodeId } from '../../lib/types'
 import Icon from '../ui/Icon.vue'
 
@@ -19,7 +19,7 @@ function pick(index: number): void {
   if (isBusy.value) return
   const target = alternatives.value[index]
   if (!target || target.current) return
-  void moveHead(target.node, 'switch', props.parentId ?? undefined)
+  void moveHead(target.node, 'switch', forkPoint(props.parentId) ?? undefined)
 }
 
 function step(delta: number): void {

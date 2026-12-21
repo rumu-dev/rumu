@@ -29,6 +29,7 @@ export {
   turnNumbers,
   pathOf,
   sessionStatus,
+  forkPoint,
   siblingAlternatives,
   sortedSessions,
 } from './state/derived'

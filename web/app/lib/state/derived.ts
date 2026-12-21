@@ -200,6 +200,20 @@ const offLine = computed<Set<NodeId>>(() => {
   return off
 })
 
+/** The main-line notes with exactly one child: a message under one forks
+ *  higher up ([`forkPoint`]). */
+const loneNote = computed<Set<NodeId>>(() => {
+  const counts = new Map<NodeId, number>()
+  for (const n of Object.values(state.nodes)) {
+    if (n.parent) counts.set(n.parent, (counts.get(n.parent) ?? 0) + 1)
+  }
+  const out = new Set<NodeId>()
+  for (const n of Object.values(state.nodes)) {
+    if (n.body.type === 'note' && counts.get(n.id) === 1 && !offLine.value.has(n.id)) out.add(n.id)
+  }
+  return out
+})
+
 /** parentId → its sibling alternatives: the children of each main-line node
  * that has several, each with the newest leaf below it, built in one pass
  * (each leaf walks up only until an ancestor already has a newer one) so the
@@ -256,11 +270,29 @@ const siblingIndex = computed<Map<NodeId, SiblingAlternative[]>>(() => {
 })
 
 /**
- * The alternatives at a message: one per child subtree of `parentId` on the
- * main line. What sub-agents (a `mode: "fork"` child at an assistant node)
- * and side questions added is not one.
+ * Where the variants of a message under `parentId` part: `parentId`, or,
+ * while only notes hang between (a model marker an edited message was sent
+ * under), the ancestor with several children. The message sent after an
+ * edit forks where the message it replaces does, not under the marker.
+ */
+export function forkPoint(parentId: NodeId | null): NodeId | null {
+  let cur = parentId
+  let guard = 0
+  while (cur && guard++ < WALK_LIMIT) {
+    const n: Node | undefined = state.nodes[cur]
+    if (!n?.parent || n.body.type !== 'note' || !loneNote.value.has(cur)) break
+    cur = n.parent
+  }
+  return cur
+}
+
+/**
+ * The alternatives at a message: one per child subtree of its
+ * [`forkPoint`](parentId) on the main line. What sub-agents (a
+ * `mode: "fork"` child at an assistant node) and side questions added is
+ * not one.
  */
 export function siblingAlternatives(parentId: NodeId | null): SiblingAlternative[] {
-  if (!parentId) return []
-  return siblingIndex.value.get(parentId) ?? []
+  const fork = forkPoint(parentId)
+  return (fork && siblingIndex.value.get(fork)) || []
 }
