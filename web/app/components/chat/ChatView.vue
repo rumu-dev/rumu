@@ -2,7 +2,7 @@
 // Center column, the one paper sheet on the canvas: the shell around the
 // open session's view. On wide screens the open sessions run as tabs along
 // its top edge (SessionTabs) and say which one is in view; below lg the
-// header carries the session's title and who it runs as instead. Under
+// header carries the session's title instead. Under
 // them, the view tabs and, beside them, who the session runs as (wide) and
 // the project it is in. The composer card sits at the foot (BranchChat); the
 // view between them is the
@@ -106,25 +106,6 @@ const scope = computed(() => {
             >
               <Icon name="menu" :size="16" />
             </button>
-            <Transition
-              mode="out-in"
-              enter-active-class="transition duration-300 ease-soft"
-              enter-from-class="translate-y-1 opacity-0"
-              leave-active-class="transition duration-150"
-              leave-to-class="opacity-0"
-            >
-              <button
-                v-if="scope"
-                :key="scope.assistant"
-                type="button"
-                class="-my-1 flex flex-none items-center rounded-[9px] transition-transform duration-200 ease-soft hover:-translate-y-px"
-                :title="scope.assistantName"
-                :aria-label="scope.assistantName"
-                @click="openPage('assistants', scope.assistant)"
-              >
-                <AssistantAvatar :id="scope.assistant" :cat="scope.cat" :size="24" />
-              </button>
-            </Transition>
             <Transition
               mode="out-in"
               enter-active-class="transition duration-300 ease-soft"
