@@ -26,9 +26,11 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vu
 import { t } from '../../i18n'
 import { catOf } from '../../lib/assistantFace'
 import { answerDecision, holdDecision, state } from '../../lib/store'
-import type { DecisionScope, PendingDecision } from '../../lib/types'
+import type { DecisionScope, FilePatch, PendingDecision } from '../../lib/types'
 import RumuCat from '../brand/RumuCat.vue'
 import Icon from '../ui/Icon.vue'
+import Popover from '../ui/Popover.vue'
+import FileDiff from './FileDiff.vue'
 import QuestionsForm from './QuestionsForm.vue'
 
 const pending = computed(() => state.decisions.filter((d) => d.session === state.sessionId))
@@ -40,7 +42,11 @@ const current = computed(() => pending.value[0] ?? null)
 const shown = shallowRef<PendingDecision | null>(current.value)
 /** Folded down to the title row. */
 const folded = ref(false)
+/** The (?) beside the answers is open: Escape is its to close, not a
+ *  decline of the request. */
+const helpOpen = ref(false)
 watch(current, (d, prev) => {
+  if (d?.id !== prev?.id) helpOpen.value = false
   if (d) {
     shown.value = d
     // A hold replaces the request object; that is no new request.
@@ -80,7 +86,32 @@ interface RequestView {
   /** A workspace entry change, shown side by side. */
   before?: string
   after?: string
+  /** The card the request is about (`from → to` for a move), heading its
+   *  rows: card panels carry no hint unless the rows cannot tell it. */
+  where?: string
+  /** A card shown as diff rows: what a write changes, a new card all added
+   *  (`args.content`, no patch), a removed one all removed. */
+  diff?: { patch: FilePatch | null; args: Record<string, unknown> | null; path: string }
+  /** What a lasting answer ("allow for this session" / "always allow")
+   *  covers for this kind of request, shown in the (?) popover. */
+  scope?: string
 }
+
+/** What a lasting answer covers, by the kind of action asked about. A grant
+ *  is per action and per target, never per request: one write grant covers
+ *  writing, deleting and moving any card of the deck, one create grant any
+ *  new deck. Requests that change grants are once-only and show none. */
+type GrantAction = 'write' | 'ask' | 'mount' | 'link' | 'configure' | 'create'
+function scopeOf(action: GrantAction, vars: Record<string, string>): string {
+  return t(`chat.ask.scope.${action}`, vars)
+}
+
+/** Duration rows in the (?) popover: shared across every request kind. */
+const scopeRows = computed(() => [
+  { label: t('chat.ask.once'), text: t('chat.ask.scopeOnce') },
+  { label: t('chat.ask.session'), text: t('chat.ask.scopeSession') },
+  { label: t('chat.ask.always'), text: t('chat.ask.scopeAlways') },
+])
 
 const view = computed<RequestView | null>(() => {
   const r = shown.value?.request
@@ -93,6 +124,7 @@ const view = computed<RequestView | null>(() => {
         title: t('chat.ask.title', { from: r.from, to: r.to }),
         detail: r.task,
         hint: t('chat.ask.hint', { from: r.from, to: r.to }),
+        scope: scopeOf('ask', { from: r.from, to: r.to }),
       }
     case 'deck_mount':
       if (r.project)
@@ -100,37 +132,76 @@ const view = computed<RequestView | null>(() => {
           title: t('chat.ask.moveProjectTitle', { from: r.from, project: r.deck }),
           detail: null,
           hint: t('chat.ask.moveProjectHint', { at: r.at }),
+          scope: scopeOf('mount', { from: r.from, deck: r.deck }),
         }
       return {
         title: t('chat.ask.mountTitle', { from: r.from, deck: r.deck }),
         detail: null,
         hint: t('chat.ask.mountHint', { deck: r.deck, at: r.at }),
+        scope: scopeOf('mount', { from: r.from, deck: r.deck }),
       }
-    case 'card_write':
+    case 'card_write': {
+      // A new card is all additions, so it shows whole; changing or moving
+      // one shows the lines that change (a move's source is the old side).
+      // An update too large to diff comes without hunks: it shows whole too.
+      // The rows say what changes, under the card's path; a hint is left
+      // only where they cannot: nothing changes, or no rows (too long).
+      const patch = r.patch ?? null
+      const hunks = patch?.hunks ?? null
+      const same = !!hunks && !hunks.length
+      const src = r.move_from ?? null
+      const into = src !== null && src.deck_id !== r.deck_id
+      const vars = { from: r.from, deck: r.deck }
+      const title = into
+        ? t('chat.ask.moveInTitle', vars)
+        : src
+          ? t('chat.ask.moveTitle', vars)
+          : patch
+            ? t('chat.ask.writeTitle', vars)
+            : t('chat.ask.writeNewTitle', vars)
       return {
-        title: t('chat.ask.writeTitle', { from: r.from, deck: r.deck }),
-        detail: r.content,
-        hint: r.move_from
-          ? t('chat.ask.moveHint', { path: r.path, source: r.move_from })
-          : t('chat.ask.writeHint', { path: r.path }),
+        title,
+        where: src ? `${src.path} → ${r.path}` : r.path,
+        // A new card renders as all-added rows, from its content.
+        detail: hunks || !patch ? null : r.content,
+        hint: same ? t('chat.ask.sameHint') : patch && !hunks ? t('chat.ask.wholeHint') : null,
+        diff: !patch
+          ? { patch: null, args: { content: r.content }, path: r.path }
+          : hunks?.length
+            ? { patch, args: null, path: r.path }
+            : undefined,
+        scope: scopeOf('write', { from: r.from, deck: r.deck }),
       }
+    }
     case 'card_link':
       return {
         title: t('chat.ask.linkTitle', { from: r.from, to: r.to }),
         detail: `${r.path} → ${r.target}`,
         hint: t('chat.ask.linkHint', { path: r.path, target: r.target }),
+        scope: scopeOf('link', { from: r.from, to: r.to }),
       }
-    case 'card_delete':
+    case 'card_delete': {
+      // Leaving this deck in a move is a delete as far as it goes, but the
+      // card lives on at the other end.
+      const patch = r.patch ?? null
+      const hunks = patch?.hunks ?? null
+      const to = r.moved_to ?? null
+      const vars = { from: r.from, deck: r.deck }
       return {
-        title: t('chat.ask.deleteTitle', { from: r.from, deck: r.deck }),
-        detail: r.content,
-        hint: t('chat.ask.deleteHint', { path: r.path }),
+        title: to ? t('chat.ask.moveOutTitle', vars) : t('chat.ask.deleteTitle', vars),
+        where: to ? `${r.path} → ${to.path}` : r.path,
+        detail: hunks ? null : r.content,
+        hint: patch && !hunks ? t('chat.ask.wholeHint') : to ? null : t('chat.ask.deleteHint'),
+        diff: hunks?.length ? { patch, args: null, path: r.path } : undefined,
+        scope: scopeOf('write', { from: r.from, deck: r.deck }),
       }
+    }
     case 'deck_create':
       return {
         title: t(`chat.ask.deckCreateTitle.${r.deck_kind}`, { from: r.from, name: r.name }),
         detail: r.content,
         hint: r.once ? t('chat.ask.grantsHint') : null,
+        scope: scopeOf('create', { from: r.from }),
       }
     case 'deck_change':
       return {
@@ -139,6 +210,7 @@ const view = computed<RequestView | null>(() => {
         hint: r.once ? t('chat.ask.grantsHint') : null,
         before: r.before,
         after: r.after,
+        scope: scopeOf('configure', { from: r.from, deck: r.deck }),
       }
     case 'workspace_change':
       return {
@@ -191,7 +263,7 @@ function onKey(e: KeyboardEvent): void {
     el instanceof HTMLInputElement ||
     el instanceof HTMLTextAreaElement ||
     (el as HTMLElement | null)?.isContentEditable
-  if (e.key === 'Escape' && current.value && !typing) {
+  if (e.key === 'Escape' && current.value && !typing && !helpOpen.value) {
     e.stopPropagation()
     decline()
   }
@@ -283,12 +355,39 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
                     </blockquote>
                   </div>
                 </div>
-                <blockquote
-                  v-else-if="view.detail"
-                  class="mt-2 max-h-40 overflow-y-auto rounded-control bg-surface px-3 py-2 text-secondary whitespace-pre-wrap text-ink-2 ring-1 ring-line-soft"
+                <div
+                  v-else-if="view.diff"
+                  class="card-diff mt-2 overflow-hidden rounded-control ring-1 ring-line-soft"
                 >
-                  {{ view.detail }}
-                </blockquote>
+                  <p
+                    v-if="view.where"
+                    class="truncate border-b border-line-soft bg-surface-2 px-3 py-1 font-mono text-micro text-ink-3"
+                    :title="view.where"
+                  >
+                    {{ view.where }}
+                  </p>
+                  <FileDiff
+                    :patch="view.diff.patch"
+                    :path="view.diff.path"
+                    :args="view.diff.args"
+                    lang="markdown"
+                  />
+                </div>
+                <template v-else>
+                  <p
+                    v-if="view.where"
+                    class="mt-2 truncate font-mono text-micro text-ink-2"
+                    :title="view.where"
+                  >
+                    {{ view.where }}
+                  </p>
+                  <blockquote
+                    v-if="view.detail"
+                    class="mt-2 max-h-40 overflow-y-auto rounded-control bg-surface px-3 py-2 text-secondary whitespace-pre-wrap text-ink-2 ring-1 ring-line-soft"
+                  >
+                    {{ view.detail }}
+                  </blockquote>
+                </template>
                 <p v-if="view.hint" class="mt-1.5 text-micro text-ink-3">{{ view.hint }}</p>
                 <div class="mt-2.5 flex flex-wrap items-center justify-end gap-1.5">
                   <button
@@ -298,6 +397,32 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
                   >
                     {{ t('chat.ask.deny') }}
                   </button>
+                  <Popover
+                    v-if="!onceOnly && view.scope"
+                    :label="t('chat.ask.scopeTitle')"
+                    placement="top-end"
+                    @update:open="helpOpen = $event"
+                  >
+                    <template #trigger="{ open, toggle }">
+                      <button
+                        type="button"
+                        class="inline-flex size-7 flex-none items-center justify-center rounded-full leading-0 text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink"
+                        :class="{ 'bg-surface-2 text-ink': open }"
+                        :aria-label="t('chat.ask.scopeTitle')"
+                        :aria-expanded="open"
+                        @click="toggle"
+                      >
+                        <Icon name="help" :size="16" />
+                      </button>
+                    </template>
+                    <p class="text-secondary text-ink">{{ view.scope }}</p>
+                    <dl class="mt-2 space-y-1.5 border-t border-line-soft pt-2 text-secondary">
+                      <div v-for="row in scopeRows" :key="row.label">
+                        <dt class="font-semibold text-ink">{{ row.label }}</dt>
+                        <dd class="text-ink-2">{{ row.text }}</dd>
+                      </div>
+                    </dl>
+                  </Popover>
                   <button
                     v-if="!onceOnly"
                     type="button"
@@ -330,3 +455,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
     </div>
   </div>
 </template>
+
+<style scoped>
+/* The card's diff takes the place of the quoted detail, in a box of its own:
+ * it is the request's content, so it gets the room the panel has left above
+ * the writing, not FileDiff's full tool-row height. */
+.card-diff :deep(.fdiff) {
+  max-height: 260px;
+  border-top: none;
+}
+</style>

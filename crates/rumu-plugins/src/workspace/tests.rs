@@ -4800,6 +4800,10 @@ async fn writes_to_other_decks_need_approval() {
         out.content.text
     );
     assert!(crate::testutil::card_text(home.path(), "user", "a").is_none());
+    // A new card has no old side to diff against: it shows whole.
+    let request = host.decisions.lock().unwrap().last().cloned().unwrap();
+    assert!(request["patch"].is_null(), "{request}");
+    assert_eq!(request["content"], "UTC+8\n");
 
     // A move into `user`, allowed for the session, lands at the new path.
     let read = plugin
@@ -4822,10 +4826,17 @@ async fn writes_to_other_decks_need_approval() {
     assert!(!out.is_error, "{}", out.content.text);
     assert!(crate::testutil::card_text(home.path(), "user", "tz").is_some());
     assert!(crate::testutil::card_text(home.path(), "main", "tz").is_none());
-    let request = host.decisions.lock().unwrap().last().cloned().unwrap();
+    // Only `user` is asked: leaving the own deck needs no approval.
+    let decisions = host.decisions.lock().unwrap().clone();
+    assert_eq!(decisions.len(), 2, "{decisions:?}");
+    let request = decisions.last().unwrap();
     assert_eq!(request["kind"], "card_write");
     assert_eq!(request["deck"], "user");
-    assert_eq!(request["move_from"], "self/tz");
+    assert_eq!(request["move_from"]["deck"], "main");
+    assert_eq!(request["move_from"]["path"], "self/tz");
+    // Diffed against the moved card's view, which it keeps word for word.
+    assert_eq!(request["patch"]["kind"], "update", "{request}");
+    assert_eq!(request["patch"]["hunks"], json!([]), "{request}");
 
     // The session grant covers the next write without a prompt.
     let asked = host.decisions.lock().unwrap().len();
@@ -4835,6 +4846,117 @@ async fn writes_to_other_decks_need_approval() {
         .unwrap();
     assert!(!out.is_error, "{}", out.content.text);
     assert_eq!(host.decisions.lock().unwrap().len(), asked);
+}
+
+/// A move asks each deck about its own end: the card lands in `to` (a write,
+/// diffed against the source) and leaves `from` (a delete naming where it
+/// goes). Declining either moves nothing; an overwrite shows its changes.
+#[tokio::test]
+async fn moves_ask_each_end_on_its_own() {
+    let home = card_home();
+    crate::testutil::create_deck(home.path(), "user", None, &[]);
+    crate::testutil::create_deck(home.path(), "team", None, &[]);
+    crate::testutil::put_card(home.path(), "user", "x", "one\ntwo\n");
+    let (plugin, host, _cx) = card_plugin_for(home.path());
+    for name in ["user", "team"] {
+        let id = plugin
+            .decks()
+            .list()
+            .into_iter()
+            .find(|d| d.meta.name == name)
+            .unwrap()
+            .id()
+            .to_owned();
+        host.state
+            .lock()
+            .unwrap()
+            .mounts
+            .push(rumu_core::CardMount::new(
+                id,
+                format!("/cards/{name}"),
+                false,
+            ));
+    }
+    let cx = host.cx();
+    let read = plugin
+        .call_tool("read", json!({ "path": "@rumu:/cards/user/x" }), &cx)
+        .await
+        .unwrap();
+    flush_output(&host, "call-1", &read);
+    let move_args =
+        |to: &str| json!({ "path": to, "content": "one\nTWO\n", "from": "@rumu:/cards/user/x" });
+    let allow = json!({ "allow": true });
+
+    // Out of `user` into the own deck: only `user` is asked, about losing it.
+    host.answers
+        .lock()
+        .unwrap()
+        .push_back(json!({ "allow": false }));
+    let out = plugin
+        .call_tool("write", move_args("@rumu:/cards/self/x"), &cx)
+        .await
+        .unwrap();
+    assert!(
+        out.is_error && out.content.text.contains("moving"),
+        "{}",
+        out.content.text
+    );
+    let decisions = host.decisions.lock().unwrap().clone();
+    assert_eq!(decisions.len(), 1, "{decisions:?}");
+    let request = &decisions[0];
+    assert_eq!(request["kind"], "card_delete");
+    assert_eq!(request["deck"], "user");
+    assert_eq!(request["path"], "user/x");
+    assert_eq!(request["moved_to"]["deck"], "main");
+    assert_eq!(request["moved_to"]["path"], "self/x");
+    assert_eq!(request["content"], "one\ntwo\n");
+    assert!(crate::testutil::card_text(home.path(), "user", "x").is_some());
+    assert!(crate::testutil::card_text(home.path(), "main", "x").is_none());
+
+    // Between two decks that both ask: `team` first, then `user`. A decline
+    // of the second still moves nothing.
+    host.answers.lock().unwrap().push_back(allow.clone());
+    host.answers
+        .lock()
+        .unwrap()
+        .push_back(json!({ "allow": false }));
+    let out = plugin
+        .call_tool("write", move_args("@rumu:/cards/team/x"), &cx)
+        .await
+        .unwrap();
+    assert!(out.is_error, "{}", out.content.text);
+    let decisions = host.decisions.lock().unwrap().clone();
+    assert_eq!(decisions.len(), 3, "{decisions:?}");
+    let (into, out_of) = (&decisions[1], &decisions[2]);
+    assert_eq!(into["kind"], "card_write");
+    assert_eq!(into["deck"], "team");
+    assert_eq!(into["move_from"]["deck"], "user");
+    assert_eq!(into["move_from"]["path"], "user/x");
+    let hunks = into["patch"]["hunks"].as_array().unwrap();
+    assert_eq!(hunks.len(), 1, "{into}");
+    assert_eq!(hunks[0]["lines"], json!([" one", "-two", "+TWO"]));
+    assert_eq!(out_of["kind"], "card_delete");
+    assert_eq!(out_of["deck"], "user");
+    assert_eq!(out_of["moved_to"]["deck"], "team");
+    assert_eq!(out_of["patch"]["kind"], "delete", "{out_of}");
+    assert_eq!(
+        out_of["patch"]["hunks"][0]["lines"],
+        json!(["-one", "-two"])
+    );
+    assert!(crate::testutil::card_text(home.path(), "user", "x").is_some());
+    assert!(crate::testutil::card_text(home.path(), "team", "x").is_none());
+
+    // Both allowed: it moves.
+    host.answers.lock().unwrap().push_back(allow.clone());
+    host.answers.lock().unwrap().push_back(allow);
+    let out = plugin
+        .call_tool("write", move_args("@rumu:/cards/team/x"), &cx)
+        .await
+        .unwrap();
+    assert!(!out.is_error, "{}", out.content.text);
+    assert_eq!(host.decisions.lock().unwrap().len(), 5);
+    assert!(crate::testutil::card_text(home.path(), "user", "x").is_none());
+    assert!(crate::testutil::card_text(home.path(), "team", "x").is_some());
 }
 
 /// Deleting a card: read first, pinned ones refused, links free; another
@@ -4951,6 +5073,8 @@ async fn cards_are_deleted_after_a_read() {
     let request = host.decisions.lock().unwrap().last().cloned().unwrap();
     assert_eq!(request["kind"], "card_delete");
     assert_eq!(request["content"], "user fact\n");
+    assert_eq!(request["patch"]["kind"], "delete", "{request}");
+    assert_eq!(request["patch"]["hunks"][0]["lines"], json!(["-user fact"]));
     assert!(crate::testutil::card_text(home.path(), "user", "u").is_some());
 
     // Directories and other roots are refused.

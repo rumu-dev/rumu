@@ -41,6 +41,9 @@ const props = withDefaults(
 const open = ref(false)
 const anchor = ref<HTMLElement | null>(null)
 const panel = ref<HTMLElement | null>(null)
+/** Told when it opens or closes: a host with its own Escape (a pending
+ *  decision declines on it) leaves that key to the open popover. */
+const emit = defineEmits<{ 'update:open': [open: boolean] }>()
 
 function toggle(): void {
   open.value = !open.value
@@ -92,6 +95,7 @@ function onKey(e: KeyboardEvent): void {
 }
 
 watch(open, (v) => {
+  emit('update:open', v)
   if (v) {
     document.addEventListener('pointerdown', onPointer, true)
     window.addEventListener('keydown', onKey, true)
