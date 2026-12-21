@@ -210,9 +210,6 @@ function labelOf(content: Content): string {
   return images ? t('chat.timeline.images', { count: images }) : t('chat.timeline.files', { count: files })
 }
 
-/** Only the last group can be the one streaming. */
-const lastGroup = computed(() => timeline.value.findLastIndex((e) => e.kind === 'group'))
-
 // ---- measurement ----
 
 const layerEl = shallowRef<HTMLElement | null>(null)
@@ -300,8 +297,9 @@ function measure(animate = true): void {
   marks.value = raw.map((r, k) => ({ ...r, y: ys[k] }))
 
   // the head: the running turn's node
-  const g = lastGroup.value
-  const gEl = wraps.get(g) ?? null
+  const tail = timeline.value.at(-1)
+  const gEl =
+    tail?.kind === 'group' || tail?.kind === 'compacting' ? wraps.get(timeline.value.length - 1) : null
   headV.value =
     isBusy.value && !props.later && gEl
       ? Math.min(hi, Math.max(lo, virt(base + gEl.offsetTop + NODE_Y.group)))

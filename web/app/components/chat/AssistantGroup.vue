@@ -129,11 +129,6 @@ async function onCopy(): Promise<void> {
 const retrying = computed(() =>
   props.live && view.branch.value ? (state.retrying[view.branch.value] ?? null) : null,
 )
-/** This live group's branch is compacting its context (`compact.started`):
- *  the compaction's own line says so, below the group. */
-const compacting = computed(() =>
-  props.live && view.branch.value ? Boolean(state.compacting[view.branch.value]) : false,
-)
 const retryLeft = ref(0)
 let retryTimer: ReturnType<typeof setInterval> | undefined
 watch(
@@ -159,7 +154,7 @@ onBeforeUnmount(() => retryTimer && clearInterval(retryTimer))
 
 /** Between model calls and before the first token. */
 const idle = computed(() => {
-  if (!props.live || retrying.value || compacting.value || running.value) return false
+  if (!props.live || retrying.value || running.value) return false
   const d = activeDelta.value
   return !d?.hasReasoning && !d?.hasText
 })
@@ -175,7 +170,7 @@ const items = computed(() => {
 })
 
 /** A trailing activity keeps its own marker while waiting for the next call. */
-const frontier = computed(() => props.live && !retrying.value && !compacting.value)
+const frontier = computed(() => props.live && !retrying.value)
 </script>
 
 <template>

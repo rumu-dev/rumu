@@ -82,7 +82,7 @@ const isBusy = computed(() => branchBusy.value && (view.sub || !hasLater.value))
  * those change all through a turn (stream → assistant → tool results → …),
  * and a changing key would remount the group mid-turn — replaying its
  * entrance and dropping its open reasoning / expanded tools. Two groups are
- * never adjacent (a group only ends at a user message), so this is unique.
+ * never adjacent (a prompt or compaction separates them), so this is unique.
  * A turn whose window began mid-turn keeps that start's key instead as the
  * rest of it loads above (`state.seams`).
  */
@@ -731,9 +731,6 @@ watch(
 )
 onBeforeUnmount(() => vt.dispose())
 
-/** Only the last group can be the one streaming. */
-const lastGroup = computed(() => timeline.value.findLastIndex((e) => e.kind === 'group'))
-
 /** The user prompt a group answers: the nearest user entry before it. */
 function promptOf(i: number): Node | null {
   for (let j = i - 1; j >= 0; j--) {
@@ -849,7 +846,7 @@ function jumpTo(i: number, smooth = true): void {
                 v-else-if="entry.kind === 'group'"
                 :group="entry"
                 :prompt="promptOf(i)"
-                :live="isBusy && i === lastGroup"
+                :live="isBusy && i === timeline.length - 1"
               />
               <ContextPills v-else-if="entry.kind === 'context'" :nodes="entry.nodes" />
               <CompactionRow v-else-if="entry.kind === 'compaction'" :node="entry.node" />

@@ -1,6 +1,6 @@
 // Timeline grouping: the chat renders grouped entries, not raw nodes — a user
-// message, then ONE assistant group per turn (assistant → tool results →
-// assistant …) with a single header, plus "context" strips collapsing
+// message, then assistant groups (assistant → tool results → assistant …)
+// separated by compaction lines, plus "context" strips collapsing
 // consecutive notes/markers. Inside a group, the work between two pieces of
 // visible text — each step's reasoning and its tool results, and while the
 // turn runs its calls still waiting on a result — is one "activity" run,
@@ -281,7 +281,7 @@ export function buildTimeline(nodes: Node[], calls: CallsOnPath, branch: BranchI
       out.push(group)
       markSeam(group)
       // Notes collected for this turn (e.g. the card catalog injected at
-      // `llm.pre`) sit inside the group, after the mascot head.
+      // `llm.pre`) sit inside the group.
       if (ctx.length) {
         moveNotes(group, ctx)
         ctx = []
@@ -364,34 +364,29 @@ export function buildTimeline(nodes: Node[], calls: CallsOnPath, branch: BranchI
       pushShown(g, row.invokes)
     }
   }
-  // Attach the live stream to the group it belongs to (single header per turn).
-  // The group exists from the moment the prompt is accepted, before the first
-  // token: the mascot shows up immediately and waits.
+  // A compaction closes the group above it just like a user message does.
+  // Automatic and overflow compactions resume below the line. A manual
+  // one ends its turn there, but a later wake or retry can still follow it.
   const delta = branch ? state.deltas[branch] : undefined
   const compacting = branch ? state.compacting[branch] : undefined
   let live: TimelineGroup | null = null
-  if (branch && state.busy[branch]) {
-    const last = out[out.length - 1]
-    if (last && last.kind === 'group') live = last
-    // A turn that compacts before its first call: the reply comes after
-    // the compaction's line, once it is written.
-    else if (last && last.kind === 'user' && !compacting) {
+  if (branch && state.busy[branch] && !compacting) {
+    const last = out.at(-1)
+    if (last?.kind === 'group') live = last
+    else if (
+      last?.kind === 'user' ||
+      (last?.kind === 'compaction' &&
+        (compactionOf(last.node)?.reason !== 'manual' || ctx.length || delta || state.retrying[branch]))
+    ) {
       live = { kind: 'group', items: [], assistants: [], safeNode: null }
       out.push(live)
     }
   }
-  // Notes queued for this turn (the catalog injected at `llm.pre`) belong
-  // inside the live group, after the mascot. Without a live group they stay
-  // a standalone context row.
-  if (ctx.length) {
-    if (live) {
-      markSeam(live)
-      moveNotes(live, ctx)
-      ctx = []
-    } else {
-      flushCtx()
-    }
-  }
+  // Notes queued for this turn belong inside its group.
+  if (live && ctx.length) {
+    markSeam(live)
+    moveNotes(live, ctx)
+  } else flushCtx()
   // The calls still running close the run they belong to: the frontier.
   if (live) {
     const running = live.assistants.flatMap((a) =>

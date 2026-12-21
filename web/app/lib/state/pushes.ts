@@ -346,7 +346,7 @@ export function startApp(): void {
     state.compacting[branch] = { since: Date.now(), before: before ?? 0, tokens: 0 }
   })
   rumu.onPush('compact.progress', (p) => {
-    const { branch, tokens } = p as unknown as { branch: BranchId; tokens: number }
+    const { branch, tokens } = p as unknown as TurnPush & { tokens: number }
     const c = state.compacting[branch]
     if (c) c.tokens = tokens
   })

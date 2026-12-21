@@ -264,7 +264,7 @@ export interface LiveTurn {
   /** The number of the last delta folded in. */
   seq: number
   /** The compaction under way on the branch (older servers send none). */
-  compacting?: { before: number; elapsed: number }
+  compacting?: { before: number; elapsed: number; tokens?: number }
   /** Tool calls whose arguments are streaming (older servers send none). */
   calls?: StreamedCall[]
 }
