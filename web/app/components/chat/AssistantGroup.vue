@@ -211,7 +211,9 @@ const frontier = computed(() => props.live && !retrying.value && !compacting.val
     </span>
     <span v-else-if="idle && items.at(-1)?.kind !== 'activity'" v-enter="'enter-fade'" class="working-line">
       <WorkCat phase="waiting" />
-      <span aria-hidden="true" class="text-title tracking-widest">···</span>
+      <span aria-hidden="true" class="waiting-dots mt-1 flex gap-1 text-ink-2">
+        <span v-for="i in 3" :key="i" class="size-1 rounded-full bg-current" />
+      </span>
       <span class="sr-only">{{ t('chat.assistant.working') }}</span>
     </span>
 
