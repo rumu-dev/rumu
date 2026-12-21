@@ -657,7 +657,6 @@ fn an_assistant_cat_roundtrips_and_rejects_bad_ones() {
     let cat = DeckCat {
         items: vec!["bow".into(), "blush".into()],
         tone: Some("pine".into()),
-        wide: -1,
         ears: 2,
     };
     let deck = decks
@@ -670,6 +669,18 @@ fn an_assistant_cat_roundtrips_and_rejects_bad_ones() {
     let reloaded = Decks::load(&decks.home).unwrap();
     assert_eq!(reloaded.get(deck.id()).unwrap().meta.cat, Some(cat.clone()));
 
+    // Legacy `wide` field in older deck.yaml is ignored on load.
+    let legacy: DeckCat =
+        crate::yaml::from_str("items: [bow]\ntone: pine\nwide: -2\nears: 1\n").unwrap();
+    assert_eq!(
+        legacy,
+        DeckCat {
+            items: vec!["bow".into()],
+            tone: Some("pine".into()),
+            ears: 1,
+        }
+    );
+
     for (bad, err) in [
         (
             DeckCat {
@@ -680,10 +691,10 @@ fn an_assistant_cat_roundtrips_and_rejects_bad_ones() {
         ),
         (
             DeckCat {
-                wide: 3,
+                ears: 3,
                 ..cat.clone()
             },
-            "wide",
+            "ears",
         ),
         (
             DeckCat {

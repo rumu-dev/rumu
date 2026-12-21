@@ -28,9 +28,7 @@ export interface CatPose {
   grey: number
   /** 0…1: the hook's rubber stamp. */
   stamp: number
-  /** The build, kept across states: -1 a narrow head, 1 a wide one; -1
-   * small round ears, 1 tall pointed ones. */
-  wide: number
+  /** Ear size, kept across states: -1 small round ears, 1 tall pointed ones. */
   ears: number
 }
 
@@ -46,7 +44,6 @@ const REST: CatPose = {
   eyeY: 0,
   grey: 0,
   stamp: 0,
-  wide: 0,
   ears: 0,
 }
 
@@ -70,6 +67,79 @@ export function lerpPose(a: CatPose, b: CatPose, t: number): CatPose {
 }
 
 const smooth = (x: number): number => x * x * (3 - 2 * x)
+/** C2-continuous S-curve (zero velocity and acceleration at both ends). */
+const smoother = (x: number): number => {
+  const c = Math.min(Math.max(x, 0), 1)
+  return c * c * c * (c * (c * 6 - 15) + 10)
+}
+/** Smooth bell pulse 0 → 1 → 0 over x ∈ [0, 1] for follow-through sway. */
+const pulse = (x: number): number => {
+  if (x <= 0 || x >= 1) return 0
+  const s = Math.sin(Math.PI * x)
+  return s * s
+}
+
+/** One-shot entrance glance for the landing cat: waits briefly for the reveal,
+ * smoothly turns to look away from its resting gaze, pauses, then glides back
+ * into `base` with a soft mid-turn blink and gentle ear follow-through. */
+export function greetPose(base: CatPose, t: number): { pose: CatPose; done: boolean } {
+  const DELAY = 60
+  const OUT = 260
+  const HOLD = 140
+  const BACK = 380
+  const LAG = 40
+  const END = DELAY + OUT + HOLD + BACK + LAG
+
+  if (t <= DELAY) return { pose: base, done: false }
+  if (t >= END) return { pose: base, done: true }
+
+  // Look toward the side opposite its resting gaze (left by default).
+  const dir = base.look < -0.15 ? 1 : -1
+
+  // Weight w ∈ [0, 1]: 0 at `base`, 1 at the away glance.
+  const weight = (ms: number): number => {
+    if (ms <= 0) return 0
+    if (ms < OUT) return smoother(ms / OUT)
+    if (ms < OUT + HOLD) return 1
+    if (ms < OUT + HOLD + BACK) return 1 - smoother((ms - OUT - HOLD) / BACK)
+    return 0
+  }
+
+  const eyeMs = t - DELAY
+  const headMs = eyeMs - LAG
+  const wEye = weight(eyeMs)
+  const wHead = weight(headMs)
+
+  // Gentle ear sway trailing the turn velocity (opposite to motion direction).
+  const swayOut = -dir * 0.22 * pulse(headMs / OUT)
+  const swayBack = dir * 0.25 * pulse((headMs - OUT - HOLD) / BACK)
+
+  // Soft blink around the middle of the return sweep as the eyes cross center.
+  const blinkStart = OUT + HOLD + BACK * 0.24
+  const blinkDur = 140
+  const bq = (eyeMs - blinkStart) / blinkDur
+  const blink = bq > 0 && bq < 1 ? Math.sin(Math.PI * bq) : 0
+
+  const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(v, lo), hi)
+  const awayLook = dir * 0.8
+  const awayTilt = clamp(base.tilt + dir * 2.5, -4, 4)
+  const awayEarL = clamp(base.earL + (dir < 0 ? 0.28 : -0.22), -1, 1)
+  const awayEarR = clamp(base.earR + (dir > 0 ? 0.28 : -0.22), -1, 1)
+
+  return {
+    done: false,
+    pose: {
+      ...base,
+      look: mix(base.look, awayLook, wEye),
+      eyeY: mix(base.eyeY, base.eyeY - 0.6, wEye),
+      open: base.open * (1 - 0.94 * blink),
+      tilt: mix(base.tilt, awayTilt, wHead),
+      earL: mix(base.earL, awayEarL, wHead),
+      earR: mix(base.earR, awayEarR, wHead),
+      earSway: base.earSway + swayOut + swayBack,
+    },
+  }
+}
 
 /** The working read: the eyes drift along a line left to right, then snap
  * back to the next one, blinking on the way. `look` is -1…1 and `blink` 0…1
@@ -192,18 +262,8 @@ function ear(v: number): { T: Pt; B: Pt; splay: number } {
   return { T: mixPt(a.T, b.T, t), B: mixPt(a.B, b.B, t), splay: mix(a.splay, b.splay, t) }
 }
 
-/** How much a full `wide` adds to each half of the head, moves the ear
- * feet out and spreads the eyes; how much a full `ears` grows them. */
-const WIDE = 2.4
-const WIDE_EAR = 1.4
-const WIDE_EYES = 0.11
+/** How much a full `ears` grows them. */
 const EAR_GROW = 0.28
-
-const halfWidth = (p: CatPose): number => HALF + WIDE * p.wide
-/** How far apart a wider face spreads what is on it, 1 at rest. */
-export const faceSpread = (p: CatPose): number => 1 + WIDE_EYES * p.wide
-/** Each eye's distance from the middle of the face. */
-export const eyeDx = (p: CatPose): number => EYE_DX * faceSpread(p)
 
 const dist = (a: Pt, b: Pt): number => Math.hypot(b[0] - a[0], b[1] - a[1])
 
@@ -266,18 +326,17 @@ const flip = (p: Pt): Pt => [2 * CX - p[0], p[1]]
  * (where look, tilt and the ear sway flip sign), so a turn or a lean, which
  * break the symmetry, still keep every join smooth. */
 function head(p: CatPose): Seg[] {
-  const hw = halfWidth(p)
   const side = (v: number, look: number, tilt: number, sway: number): Seg[] => {
     const e = ear(v)
-    // a wider head moves the ear in its foot; bigger ears grow from the foot
-    const B: Pt = [e.B[0] - WIDE_EAR * p.wide, e.B[1]]
+    // bigger ears grow from the foot
+    const B: Pt = [e.B[0], e.B[1]]
     const grow = 1 + EAR_GROW * p.ears
-    const T: Pt = [B[0] + (e.T[0] - WIDE_EAR * p.wide - B[0]) * grow, B[1] + (e.T[1] - B[1]) * grow]
+    const T: Pt = [B[0] + (e.T[0] - B[0]) * grow, B[1] + (e.T[1] - B[1]) * grow]
     /** The tip takes the full sway, the foot only `EAR_SWAY_ROOT` of it, and
      * the tip turns with it: the ear swings from its base instead of sliding. */
     const shift = (q: Pt, k: number): Pt => lean([q[0] + look * EAR_SHIFT + sway * EAR_SWAY * k, q[1]], tilt)
     const crown = lean([CX + look * CROWN_SHIFT, Y_TOP], tilt)
-    const P = lean([CX - hw, SIDE_Y], tilt)
+    const P = lean([CX - HALF, SIDE_Y], tilt)
     const splay = e.splay - tilt - sway * EAR_SWAY_TILT
     return half(P, shift(T, 1), shift(B, EAR_SWAY_ROOT), splay, crown)
   }
@@ -289,13 +348,12 @@ function head(p: CatPose): Seg[] {
 /** The cat's solid body: the head closed by a plump rounded bottom. */
 export function bodyD(p: CatPose): string {
   const s = head(p)
-  const hw = halfWidth(p)
-  const L = lean([CX - hw, SIDE_Y], p.tilt)
+  const L = lean([CX - HALF, SIDE_Y], p.tilt)
   const B = lean([CX, BOT_Y], p.tilt)
-  const cR1 = lean([CX + hw, BOT_Y - 2.6], p.tilt)
-  const cR2 = lean([CX + hw - 7.8, BOT_Y], p.tilt)
-  const cL1 = lean([CX - hw + 7.8, BOT_Y], p.tilt)
-  const cL2 = lean([CX - hw, BOT_Y - 2.6], p.tilt)
+  const cR1 = lean([CX + HALF, BOT_Y - 2.6], p.tilt)
+  const cR2 = lean([CX + HALF - 7.8, BOT_Y], p.tilt)
+  const cL1 = lean([CX - HALF + 7.8, BOT_Y], p.tilt)
+  const cL2 = lean([CX - HALF, BOT_Y - 2.6], p.tilt)
   return (
     `M${f(L[0])} ${f(L[1])} ${s.map(cmd).join(' ')} ` +
     `C${f(cR1[0])} ${f(cR1[1])} ${f(cR2[0])} ${f(cR2[1])} ${f(B[0])} ${f(B[1])} ` +
@@ -326,7 +384,7 @@ export function eyesD(p: CatPose): string {
 
   return [-1, 1]
     .map((side) => {
-      const x = x0 + side * eyeDx(p)
+      const x = x0 + side * EYE_DX
       const dir = -side // which way the > < points: toward the nose
 
       const ph = PILL_H * pillT

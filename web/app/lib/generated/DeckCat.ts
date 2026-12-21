@@ -14,10 +14,6 @@ items?: Array<string>,
  */
 tone?: string, 
 /**
- * Head width, -[`CAT_SHAPE_MAX`] narrow … [`CAT_SHAPE_MAX`] wide.
- */
-wide: number, 
-/**
- * Ear size, the same range.
+ * Ear size, -[`CAT_SHAPE_MAX`] small … [`CAT_SHAPE_MAX`] tall.
  */
 ears: number, };

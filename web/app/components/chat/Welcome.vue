@@ -52,6 +52,7 @@ function pick(id: string, close: () => void): void {
                 :cat="assistantCat(assistant)"
                 :size="32"
                 :near="near || open"
+                greet
               />
               <span class="truncate">{{ assistant?.name ?? t('chat.newSession.pickAssistant') }}</span>
               <Icon name="down" :size="14" class="text-ink-3" />
@@ -68,6 +69,7 @@ function pick(id: string, close: () => void): void {
             :id="assistant.id"
             :cat="assistantCat(assistant)"
             :size="32"
+            greet
           />
           <span class="truncate">{{ assistant?.name ?? t('chat.newSession.pickAssistant') }}</span>
         </span>

@@ -10,18 +10,16 @@
   "look": "Look",
   "lookShuffle": "Shuffle",
   "lookTone": "Color",
-  "lookWide": "Face",
   "lookEars": "Ears",
   "catItems": {
     "blush": "Blush",
     "whiskers": "Whiskers",
-    "glasses": "Glasses",
     "stripes": "Stripes",
     "bow": "Bow",
     "sprout": "Sprout",
     "hat": "Party hat",
     "headphones": "Headphones",
-    "bell": "Bell"
+    "bowtie": "Bow tie"
   },
   "allowAsk": "Can ask it without approval",
   "create": "Create",

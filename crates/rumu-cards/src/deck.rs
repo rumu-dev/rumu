@@ -114,7 +114,7 @@ impl DeckIcon {
     }
 }
 
-/// How far `wide` and `ears` of a [`DeckCat`] go either way.
+/// How far `ears` of a [`DeckCat`] goes either way.
 pub const CAT_SHAPE_MAX: i8 = 2;
 
 /// An assistant's mascot (`deck.yaml cat`). Left out, the web draws one
@@ -129,10 +129,7 @@ pub struct DeckCat {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tone: Option<String>,
-    /// Head width, -[`CAT_SHAPE_MAX`] narrow … [`CAT_SHAPE_MAX`] wide.
-    #[serde(default)]
-    pub wide: i8,
-    /// Ear size, the same range.
+    /// Ear size, -[`CAT_SHAPE_MAX`] small … [`CAT_SHAPE_MAX`] tall.
     #[serde(default)]
     pub ears: i8,
 }
@@ -156,9 +153,9 @@ impl DeckCat {
                 ICON_TONES.join(", ")
             ));
         }
-        if self.wide.abs() > CAT_SHAPE_MAX || self.ears.abs() > CAT_SHAPE_MAX {
+        if self.ears.abs() > CAT_SHAPE_MAX {
             return Err(format!(
-                "cat wide / ears out of -{CAT_SHAPE_MAX}..={CAT_SHAPE_MAX}"
+                "cat ears out of -{CAT_SHAPE_MAX}..={CAT_SHAPE_MAX}"
             ));
         }
         Ok(())

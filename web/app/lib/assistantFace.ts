@@ -9,11 +9,11 @@ import { CAT_ITEMS, itemSlot } from './catItems'
 import { PROJECT_TONES, hash, random, toneColor } from './projectIcon'
 import type { DeckCat } from './types'
 
-/** How far `wide` and `ears` go either way (`CAT_SHAPE_MAX` in rumu-cards). */
+/** How far `ears` goes either way (`CAT_SHAPE_MAX` in rumu-cards). */
 export const CAT_SHAPE_MAX = 2
 
 /** A cat rolled from `seed`: at most one of the face items, maybe something
- * on top, now and then a bell, so it never gets crowded. */
+ * on top, now and then a neck item, so it never gets crowded. */
 export function randomCat(seed: string): DeckCat {
   const rnd = random(`cat:${seed}`)
   const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)]!
@@ -24,8 +24,8 @@ export function randomCat(seed: string): DeckCat {
     ...(rnd() < 0.6 ? [pick(top)] : []),
     ...(rnd() < 0.2 ? CAT_ITEMS.filter((i) => itemSlot(i) === 'neck') : []),
   ]
-  const shape = (): number => Math.round(rnd() * 2 * CAT_SHAPE_MAX - CAT_SHAPE_MAX)
-  return { items, tone: pick(PROJECT_TONES.slice(0, -1)), wide: shape(), ears: shape() }
+  const ears = Math.round(rnd() * 2 * CAT_SHAPE_MAX - CAT_SHAPE_MAX)
+  return { items, tone: pick(PROJECT_TONES.slice(0, -1)), ears }
 }
 
 /** The cat an assistant shows: its own, else one from its id in its tone. */
@@ -41,7 +41,7 @@ export function catOf(assistants: readonly { id: string; cat?: DeckCat }[], id: 
 
 /** The pose a cat's build adds. */
 export function catBuild(cat: DeckCat): Partial<CatPose> {
-  return { wide: cat.wide / CAT_SHAPE_MAX, ears: cat.ears / CAT_SHAPE_MAX }
+  return { ears: (cat.ears ?? 0) / CAT_SHAPE_MAX }
 }
 
 /** The CSS color an assistant is tinted with: one of the tones (never the
@@ -54,17 +54,17 @@ export function assistantTone(id: string): string {
   return `oklch(from ${tone} l c calc(h + ${turn}))`
 }
 
-/** The expression an assistant wears: kept within what still reads as calm. */
+/** The expression an assistant wears: kept subtle so the avatar reads upright. */
 export function assistantFace(id: string): Partial<CatPose> {
   const rnd = random(id)
-  const ears = rnd() * 1.1 - 0.3
-  const lopsided = (rnd() - 0.5) * 1.1
+  const ears = rnd() * 0.7 - 0.15
+  const lopsided = (rnd() - 0.5) * 0.45
   return {
     earL: ears + lopsided,
     earR: ears - lopsided,
-    tilt: (rnd() - 0.5) * 14,
-    look: (rnd() - 0.5) * 1.1,
-    eyeY: (rnd() - 0.5) * 1.8,
+    tilt: (rnd() - 0.5) * 4,
+    look: (rnd() - 0.5) * 0.8,
+    eyeY: (rnd() - 0.5) * 1.0,
   }
 }
 

@@ -15,6 +15,7 @@ import {
   eyesD,
   eyeWidth,
   featuresTransform,
+  greetPose,
   isAnimated,
   lerpPose,
   poseAt,
@@ -35,8 +36,10 @@ const props = withDefaults(
     size?: number
     /** Its build and what it wears; changes morph too. */
     cat?: DeckCat
+    /** Play a one-shot look-around entrance on mount. */
+    greet?: boolean
   }>(),
-  { state: 'idle', size: 96 },
+  { state: 'idle', size: 96, greet: false },
 )
 
 /** The morph between poses; inside the 200–450 ms band, eased like ease-soft. */
@@ -66,14 +69,21 @@ let timer = 0 // the next loop frame, waiting out LOOP_FRAME
 let since = 0 // when the current state began
 let from: CatPose | null = null // the pose the morph started at
 let fromAt = 0
+let greeting = false
+let greetAt = 0
 
 function frame(now: number): void {
   raf = 0
-  const goal = target(now - since)
+  let goal = target(now - since)
+  if (greeting) {
+    const g = greetPose(goal, now - greetAt)
+    goal = g.pose
+    if (g.done) greeting = false
+  }
   const p = from ? Math.min((now - fromAt) / MORPH, 1) : 1
   shown.value = from && p < 1 ? lerpPose(from, goal, easeSoft(p)) : goal
   if (p >= 1) from = null
-  if (from) raf = requestAnimationFrame(frame)
+  if (from || greeting) raf = requestAnimationFrame(frame)
   else if (isAnimated(props.state)) timer = window.setTimeout(next, LOOP_FRAME)
 }
 
@@ -96,9 +106,11 @@ function stop(): void {
   raf = 0
   timer = 0
   from = null
+  greeting = false
 }
 
 function morph(restart: boolean): void {
+  greeting = false
   if (reduced) {
     shown.value = target(0)
     return
@@ -114,13 +126,13 @@ watch(
   () => props.state,
   () => morph(true),
 )
-watch([() => props.pose, () => props.cat?.wide, () => props.cat?.ears], () => morph(false), { deep: true })
+watch([() => props.pose, () => props.cat?.ears], () => morph(false), { deep: true })
 
 const tone = computed(() => toneColor((props.cat?.tone ?? 'brand') as ProjectTone))
 const items = computed(() =>
   props.size >= ITEM_MIN_SIZE
     ? drawItems(shown.value, props.cat?.items ?? [], tone.value)
-    : { face: [] as CatPrim[], head: [] as CatPrim[] },
+    : { back: [] as CatPrim[], face: [] as CatPrim[], head: [] as CatPrim[] },
 )
 
 /** The body: the tone, capped in lightness where dark-theme tones get too pale
@@ -144,6 +156,11 @@ const sync = (): void => {
 onMounted(() => {
   mq = window.matchMedia('(prefers-reduced-motion: reduce)')
   sync()
+  if (props.greet && !reduced && !isAnimated(props.state)) {
+    greeting = true
+    greetAt = performance.now()
+    start()
+  }
   mq.addEventListener('change', sync)
 })
 onBeforeUnmount(() => {
@@ -159,13 +176,14 @@ const prim = (s: CatPrim) => ({
   fill: s.fill ?? 'none',
   stroke: s.stroke,
   'stroke-width': s.width,
+  opacity: s.opacity,
   transform: s.transform,
-  class: s.class,
 })
 </script>
 
 <template>
   <svg :width="size" :height="size" viewBox="2 2 60 60" aria-hidden="true" class="block overflow-visible">
+    <path v-for="(s, i) in items.back" :key="`b${i}`" v-bind="prim(s)" />
     <path :d="bodyD(shown)" :fill="fill" />
 
     <g :transform="featuresTransform(shown)">
@@ -195,9 +213,3 @@ const prim = (s: CatPrim) => ({
     </g>
   </svg>
 </template>
-
-<style scoped>
-.cat-blush {
-  opacity: 0.34;
-}
-</style>

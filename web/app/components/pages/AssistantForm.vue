@@ -88,12 +88,17 @@ const near = ref(false)
 /** The cat on show: its own, the one from its id, or a plain one for a new
  * assistant. The first change makes it its own. */
 const cat = computed<DeckCat>(
-  () =>
-    form.cat ?? (form.id ? assistantCat({ id: form.id }) : { items: [], tone: 'brand', wide: 0, ears: 0 }),
+  () => form.cat ?? (form.id ? assistantCat({ id: form.id }) : { items: [], tone: 'brand', ears: 0 }),
 )
 const catTone = computed(() => toneColor((cat.value.tone ?? 'brand') as ProjectTone))
 function editCat(change: Partial<DeckCat>): void {
-  form.cat = { ...cat.value, items: [...(cat.value.items ?? [])], ...change }
+  const known = new Set<string>(CAT_ITEMS)
+  form.cat = {
+    items: (cat.value.items ?? []).filter((i) => known.has(i)),
+    tone: cat.value.tone,
+    ears: cat.value.ears,
+    ...change,
+  }
 }
 /** Items of one slot replace each other. */
 function toggleItem(name: string): void {
@@ -245,7 +250,9 @@ function fromAssistant(assistant: Assistant): Form {
     mcp: Object.fromEntries(Object.entries(assistant.mcp).map(([k, v]) => [k, [...v]])),
     skills: [...assistant.skills],
     allow_ask: [...assistant.allow_ask],
-    cat: assistant.cat ? { ...assistant.cat, items: [...(assistant.cat.items ?? [])] } : null,
+    cat: assistant.cat
+      ? { items: [...(assistant.cat.items ?? [])], tone: assistant.cat.tone, ears: assistant.cat.ears ?? 0 }
+      : null,
   }
 }
 
@@ -431,18 +438,6 @@ watch(connected, (up) => up && void load(), { immediate: true })
                   @click="editCat({ tone })"
                 />
               </div>
-              <label class="flex items-center gap-2">
-                {{ t('assistants.lookWide') }}
-                <input
-                  type="range"
-                  class="shape"
-                  :min="-CAT_SHAPE_MAX"
-                  :max="CAT_SHAPE_MAX"
-                  step="1"
-                  :value="cat.wide"
-                  @input="editCat({ wide: +($event.target as HTMLInputElement).value })"
-                />
-              </label>
               <label class="flex items-center gap-2">
                 {{ t('assistants.lookEars') }}
                 <input
