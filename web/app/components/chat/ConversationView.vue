@@ -46,6 +46,7 @@ import {
   loadEarlier,
   loadLater,
   pathNodes,
+  siblingAlternatives,
   state,
   turnNumbers,
   useBranchView,
@@ -60,6 +61,7 @@ import type { TimelineEntry } from '../../lib/store'
 import type { Node, SessionId } from '../../lib/types'
 import UserRow from './UserRow.vue'
 import AssistantGroup from './AssistantGroup.vue'
+import BranchSwitcher from './BranchSwitcher.vue'
 import ContextPills from './ContextPills.vue'
 import CompactionRow from './CompactionRow.vue'
 import ErrorRow from './ErrorRow.vue'
@@ -740,6 +742,19 @@ function promptOf(i: number): Node | null {
   return null
 }
 
+/** The last prompt when it has no assistant group after it and earlier reply
+ *  variants exist to switch back to (a regenerated reply that failed or
+ *  stopped before producing a body). */
+const trailingPrompt = computed<Node | null>(() => {
+  if (view.sub || isBusy.value || hasLater.value) return null
+  for (let i = timeline.value.length - 1; i >= 0; i--) {
+    const e = timeline.value[i]!
+    if (e.kind === 'group') return null
+    if (e.kind === 'user') return siblingAlternatives(e.node.id).length > 1 ? e.node : null
+  }
+  return null
+})
+
 /** The rail's fixed jumps: to the very top of the line, loading its start
  *  when that is not here, and to its very end. */
 function jumpToStart(): void {
@@ -862,9 +877,15 @@ function jumpTo(i: number, smooth = true): void {
         >
           {{ t('chat.timeline.later') }}
         </div>
-        <!-- the reply this branch still owes: its last exchange failed
-             (or was never finished) — offer to run it again -->
-        <ErrorRow v-if="owedReply" :owed="owedReply" />
+        <!-- the reply this branch still owes (its last exchange failed), and
+             the variant switcher when a regenerated reply failed or stopped
+             without an assistant group of its own -->
+        <div v-if="owedReply || trailingPrompt" class="flex flex-col gap-1.5">
+          <ErrorRow v-if="owedReply" :owed="owedReply" />
+          <div v-if="trailingPrompt" v-enter="'enter-fade'" class="flex min-h-6 items-center justify-end">
+            <BranchSwitcher :parent-id="trailingPrompt.id" />
+          </div>
+        </div>
       </div>
       <!-- the page below the timeline (layoutTail): room for the
            reply to grow into, and what folds give back -->

@@ -255,16 +255,20 @@ const siblingIndex = computed<Map<NodeId, SiblingAlternative[]>>(() => {
     const local = newest.get(id)?.id
     return local && local !== id ? local : (state.variantEnds[id] ?? id)
   }
+  const head = currentBranch.value?.head ?? null
   const index = new Map<NodeId, SiblingAlternative[]>()
   for (const [parentId, kids] of children) {
-    if (kids.length < 2) continue
+    // Head stopped right on a node that already has children (e.g. a
+    // regenerated reply cancelled before appending anything): treat the empty
+    // continuation at head as the current alternative beside them.
+    const atHead = parentId === head
+    if (kids.length < 2 && !atHead) continue
     const shown = shownChildOf.get(parentId) ?? null
-    index.set(
-      parentId,
-      kids
-        .sort((a, b) => a.at - b.at || a.id.localeCompare(b.id))
-        .map((n) => ({ node: endOf(n.id), current: n.id === shown })),
-    )
+    const list: SiblingAlternative[] = kids
+      .sort((a, b) => a.at - b.at || a.id.localeCompare(b.id))
+      .map((n) => ({ node: endOf(n.id), current: n.id === shown }))
+    if (atHead) list.push({ node: parentId, current: true })
+    index.set(parentId, list)
   }
   return index
 })
