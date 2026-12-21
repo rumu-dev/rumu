@@ -22,6 +22,7 @@ use serde_json::Value;
 use super::time::iso_local;
 use super::tools::slice_lines;
 use super::vfs::{ActionSpec, Approval, At, NoArgs, Node, Out};
+use super::watch::WatchArgs;
 
 /// The `@rumu` result prefix.
 const WS: &str = RUMU_WORKSPACE;
@@ -231,7 +232,8 @@ impl Node for Task {
 
     async fn list(&self, at: &At<'_>) -> Out {
         let (info, output) = task_of(at)?;
-        Ok(summary(at.cx, &info, &output)?.into())
+        let watch = at.p.task_watch_summary(&info);
+        Ok(summary(at.cx, &info, &output, watch)?.into())
     }
 
     async fn read(&self, at: &At<'_>, offset: Option<u64>, limit: Option<u64>) -> Out {
@@ -261,17 +263,39 @@ impl Node for Task {
                 args: rumu_core::tool_schema::<NoArgs>,
                 approval: Approval::Never,
             },
+            ActionSpec {
+                name: "task.watch",
+                about: "start or change a watch on a running bash task without restarting it",
+                args: rumu_core::tool_schema::<WatchArgs>,
+                approval: Approval::Never,
+            },
+            ActionSpec {
+                name: "task.unwatch",
+                about: "stop watching a running bash task without killing it",
+                args: rumu_core::tool_schema::<NoArgs>,
+                approval: Approval::Never,
+            },
         ]
     }
 
     /// The kernel acts on it if this branch or one of its sub-agents owns
     /// it: `task.kill` cancels it (the same cancellation as the web's
     /// `task.kill`); `task.detach` / `task.attach` set whether it is
-    /// resident.
+    /// resident; `task.watch` / `task.unwatch` control watching on a running
+    /// bash task without stopping it.
     async fn invoke(&self, at: &At<'_>, spec: &ActionSpec, args: Value) -> Out {
         let id = TaskId::from(at.param("id"));
         let failed = |e: rumu_core::Error| ToolError::model(e.to_string());
+        if spec.name == "task.watch" {
+            let (info, _) = task_of(at)?;
+            let args: WatchArgs = spec.parse(args)?;
+            return Ok(at.p.task_watch(at.cx, &info, args)?.into());
+        }
         let NoArgs {} = spec.parse(args)?;
+        if spec.name == "task.unwatch" {
+            let (info, _) = task_of(at)?;
+            return Ok(at.p.task_unwatch(at.cx, &info)?.into());
+        }
         if spec.name == "task.kill" {
             let info = at.cx.kill_task(&id).await.map_err(failed)?;
             return Ok(format!("task {id}: {}", info.status.label()).into());
@@ -310,7 +334,7 @@ impl Node for TaskOutput {
 
 /// A task's header, one `key: value` line each: what it is, its state,
 /// when, and who started it.
-fn header(info: &TaskInfo, now: Timestamp) -> String {
+fn header(info: &TaskInfo, now: Timestamp, watch: Option<String>) -> String {
     let mut status = info.status.label().to_owned();
     if let Some(d) = ran_for(info, now) {
         let word = if info.status.is_running() {
@@ -334,6 +358,9 @@ fn header(info: &TaskInfo, now: Timestamp) -> String {
         rumu_core::branch_address(&info.session, &info.branch),
         info.call_id
     ));
+    if let Some(watch) = watch {
+        lines.push(format!("watch: {watch}"));
+    }
     if let Some(child) = sub_agent(info) {
         lines.push(format!(
             "sub-agent: {} (`branch.send` on it messages it)",
@@ -361,9 +388,14 @@ fn result_text(info: &TaskInfo) -> Option<String> {
 /// own tasks and its latest nodes, otherwise the last [`SUMMARY_LINES`]
 /// lines of output (numbered as in its `output`); then the start of the
 /// result.
-fn summary(cx: &Cx, info: &TaskInfo, output: &str) -> Result<String, ToolError> {
+fn summary(
+    cx: &Cx,
+    info: &TaskInfo,
+    output: &str,
+    watch: Option<String>,
+) -> Result<String, ToolError> {
     let now = now();
-    let mut text = header(info, now);
+    let mut text = header(info, now, watch);
     let path = format!("{WS}:/tasks/{}/output", info.id);
     let lines: Vec<&str> = output.lines().collect();
     if let Some(child) = sub_agent(info) {

@@ -4014,7 +4014,10 @@ async fn task_read_renders_status_and_output() {
              `offset`/`limit`\n\nactions:\n  task.kill() — cancel it (a command's whole process \
              tree) and report how it ended\n  task.detach() — stop waiting for it: a service left \
              running no longer keeps the session waiting or reminds you of its silence\n  \
-             task.attach() — wait for it again, as for any task (a `watch` whose result you need)"
+             task.attach() — wait for it again, as for any task (a `watch` whose result you \
+             need)\n  task.watch(match?: string, until?: string, silence?: integer) — start or \
+             change a watch on a running bash task without restarting it\n  task.unwatch() — stop \
+             watching a running bash task without killing it"
         ),
         "{}",
         listed.content.text
@@ -4296,11 +4299,12 @@ async fn invoke_runs_declared_actions_and_explains_the_rest() {
             .await
             .unwrap(),
         "no action `task.pause`; `@rumu:/tasks/t1` has `task.kill`, `task.detach`, \
-         `task.attach`; rumu's actions: `deck.mount` on `@rumu:/decks/<name>`, `deck.unmount` \
-         on `@rumu:/decks/<name>`, `session.create` on `@rumu:/sessions`, `session.wait` on \
-         `@rumu:/sessions/<sid>`, `branch.send` on `@rumu:/sessions/<sid>/branches/<bid>`, \
-         `task.kill` on `@rumu:/tasks/<id>`, `task.detach` on `@rumu:/tasks/<id>`, \
-         `task.attach` on `@rumu:/tasks/<id>`",
+         `task.attach`, `task.watch`, `task.unwatch`; rumu's actions: `deck.mount` on \
+         `@rumu:/decks/<name>`, `deck.unmount` on `@rumu:/decks/<name>`, `session.create` on \
+         `@rumu:/sessions`, `session.wait` on `@rumu:/sessions/<sid>`, `branch.send` on \
+         `@rumu:/sessions/<sid>/branches/<bid>`, `task.kill` on `@rumu:/tasks/<id>`, \
+         `task.detach` on `@rumu:/tasks/<id>`, `task.attach` on `@rumu:/tasks/<id>`, \
+         `task.watch` on `@rumu:/tasks/<id>`, `task.unwatch` on `@rumu:/tasks/<id>`",
     );
     // Arguments the action does not take come back with its schema.
     refused(

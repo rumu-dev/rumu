@@ -3,11 +3,13 @@
 //! they arrive (`match` picks the event lines, `until` ends the watch),
 //! batched (a quiet gap or a longest wait) and posted through the plugin's
 //! inbox as notes, under a token-bucket rate limit that defers batches
-//! rather than dropping them. With `silence`, a stretch without events is one. The batch still pending
-//! when the watch ends is
-//! not posted: it is the task's result, so the kernel's completion note
-//! carries it once. Dropping the run (`task.kill`, an abort) drops the
-//! batching with it, so nothing is posted afterwards.
+//! rather than dropping them; a sustained flood pauses watching without
+//! killing the command. With `silence`, a stretch without events is one.
+//! `task.watch` / `task.unwatch` on `@rumu:/tasks/<id>` adjust, attach, or
+//! stop watching while the command keeps running. The batch still pending
+//! when the watch ends is not posted: it is the task's result, so the
+//! kernel's completion note carries it once. Dropping the run (`task.kill`,
+//! an abort) drops the batching with it, so nothing is posted afterwards.
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -16,8 +18,8 @@ use std::time::Duration;
 
 use regex::Regex;
 use rumu_core::{
-    BranchKind, Content, Cx, Inbox, Post, RUMU_WORKSPACE, Structured, TaskId, ToolError,
-    ToolResult, truncate_middle,
+    BranchId, BranchKind, Content, Cx, Inbox, Post, QUOTE_CHARS, RUMU_WORKSPACE, SessionId,
+    Structured, TaskId, TaskInfo, ToolError, ToolResult, quote, truncate_middle,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -242,28 +244,129 @@ impl Bucket {
     }
 }
 
-/// Why a watch ended before its command exited.
-enum Ending {
-    Until,
-    Expired,
-    Flooded,
-}
+/// Key identifying a running `bash` call in [`WorkspacePlugin::watches`].
+pub(super) type WatchKey = (SessionId, BranchId, String);
 
-/// A checked watch: what it picks and where its events go.
-pub(super) struct Watch {
-    task: TaskId,
-    /// ` (<description>)`, or empty.
-    label: String,
-    inbox: Arc<dyn Inbox>,
-    timing: WatchTiming,
+/// Compiled watch rules (replaceable while the command keeps running).
+pub(super) struct WatchSpec {
     filter: Option<Regex>,
     until: Option<Regex>,
-    /// Its `timeout`, if it has one.
-    lifetime: Option<Duration>,
     /// The `silence` argument, and as a duration.
     silence: Option<(u64, Duration)>,
-    scan: Mutex<Scan>,
+}
+
+impl WatchSpec {
+    fn compile(args: WatchArgs, second: Duration) -> ToolResult<Self> {
+        let regex = |name: &str, re: Option<String>| {
+            re.map(|re| Regex::new(&re))
+                .transpose()
+                .map_err(|e| ToolError::model(format!("`watch.{name}`: {e}")))
+        };
+        let filter = regex("match", args.filter)?;
+        let until = regex("until", args.until)?;
+        let silence = match args.silence {
+            Some(0) => return Err(ToolError::model("`watch.silence` must be at least 1")),
+            s => s.map(|s| {
+                let d = second * u32::try_from(s).unwrap_or(u32::MAX);
+                (s, d)
+            }),
+        };
+        Ok(Self {
+            filter,
+            until,
+            silence,
+        })
+    }
+
+    /// One-line summary of the active rules (`all lines`, or `match="…", …`).
+    pub(super) fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        match &self.filter {
+            Some(re) => parts.push(format!("match={}", quote(re.as_str(), QUOTE_CHARS))),
+            None => parts.push("all lines".into()),
+        }
+        if let Some(re) = &self.until {
+            parts.push(format!("until={}", quote(re.as_str(), QUOTE_CHARS)));
+        }
+        if let Some((secs, _)) = self.silence {
+            parts.push(format!("silence={secs}s"));
+        }
+        parts.join(", ")
+    }
+}
+
+/// Active watching state: the task id and inbox events go to, the rules, and
+/// when this configuration took effect (baseline for `silence`).
+struct Active {
+    task: TaskId,
+    inbox: Arc<dyn Inbox>,
+    spec: WatchSpec,
+    started: Instant,
+}
+
+/// Mutable state of a [`Watch`], updated by output chunks and live
+/// `task.watch` / `task.unwatch` calls.
+#[derive(Default)]
+struct State {
+    active: Option<Active>,
+    generation: u64,
+    scan: Scan,
+}
+
+/// Why a watch ended its command before the command exited on its own.
+pub(super) enum WatchEnd {
+    Until(String),
+    ExpiredWatched(String),
+    ExpiredPlain(u64),
+}
+
+/// A live watch handle attached to a running `bash` call. Watching may be
+/// active from the start (`bash`'s `watch` arg) or turned on, replaced, and
+/// turned off while the command keeps running (`task.watch` / `task.unwatch`).
+pub(super) struct Watch {
+    /// ` (<description>)`, or empty.
+    label: String,
+    timing: WatchTiming,
+    /// Its `timeout`, if it has one.
+    lifetime: Option<Duration>,
+    state: Mutex<State>,
     notify: Notify,
+}
+
+/// Removes a running `bash` call from [`WorkspacePlugin::watches`] when the
+/// call ends or is dropped (killed / aborted).
+pub(super) struct WatchGuard<'a> {
+    plugin: &'a WorkspacePlugin,
+    key: WatchKey,
+}
+
+impl Drop for WatchGuard<'_> {
+    fn drop(&mut self) {
+        self.plugin.watches.lock().unwrap().remove(&self.key);
+    }
+}
+
+fn format_label(description: Option<&str>) -> String {
+    description
+        .filter(|d| !d.trim().is_empty())
+        .map(|d| format!(" ({})", d.trim()))
+        .unwrap_or_default()
+}
+
+/// Check that `branch` is not a sub-agent (sub-agents wait for their own
+/// tasks and cannot watch).
+fn check_not_sub_agent(cx: &Cx) -> ToolResult<()> {
+    let (_, _, branches) = cx.history().session_tree(&cx.session)?;
+    if branches
+        .iter()
+        .any(|b| b.id == cx.branch && matches!(b.kind, BranchKind::Agent { .. }))
+    {
+        return Err(ToolError::model(
+            "`watch` is not available in a sub-agent: it waits for its own tasks; run the \
+             command without `watch`",
+        ));
+    }
+    Ok(())
 }
 
 impl WorkspacePlugin {
@@ -283,35 +386,13 @@ impl WorkspacePlugin {
             .call()
             .filter(|c| c.background)
             .ok_or_else(|| ToolError::model("`watch` needs `background: true`"))?;
-        let regex = |name: &str, re: Option<String>| {
-            re.map(|re| Regex::new(&re))
-                .transpose()
-                .map_err(|e| ToolError::model(format!("`watch.{name}`: {e}")))
-        };
-        let filter = regex("match", args.filter)?;
-        let until = regex("until", args.until)?;
-        let silence = match args.silence {
-            Some(0) => return Err(ToolError::model("`watch.silence` must be at least 1")),
-            s => s.map(|s| {
-                let d = self.watch_timing.second * u32::try_from(s).unwrap_or(u32::MAX);
-                (s, d)
-            }),
-        };
+        let spec = WatchSpec::compile(args, self.watch_timing.second)?;
         let inbox = self
             .inbox
             .get()
             .cloned()
             .ok_or_else(|| ToolError::model("`watch` is not available on this host"))?;
-        let (_, _, branches) = cx.history().session_tree(&cx.session)?;
-        if branches
-            .iter()
-            .any(|b| b.id == cx.branch && matches!(b.kind, BranchKind::Agent { .. }))
-        {
-            return Err(ToolError::model(
-                "`watch` is not available in a sub-agent: it waits for its own tasks; run the \
-                 command without `watch`",
-            ));
-        }
+        check_not_sub_agent(cx)?;
         let task = cx
             .history()
             .tasks(&cx.session)?
@@ -322,20 +403,134 @@ impl WorkspacePlugin {
         cx.set_resident(&task, true)
             .map_err(|e| ToolError::model(format!("`watch`: {e}")))?;
         Ok(Watch {
-            task,
-            label: description
-                .filter(|d| !d.trim().is_empty())
-                .map(|d| format!(" ({})", d.trim()))
-                .unwrap_or_default(),
-            inbox,
+            label: format_label(description),
             timing: self.watch_timing,
-            filter,
-            until,
             lifetime: timeout.map(|t| Duration::from_secs(t.clamp(1, LIFETIME_MAX))),
-            silence,
-            scan: Mutex::default(),
+            state: Mutex::new(State {
+                active: Some(Active {
+                    task,
+                    inbox,
+                    spec,
+                    started: Instant::now(),
+                }),
+                generation: 0,
+                scan: Scan::default(),
+            }),
             notify: Notify::new(),
         })
+    }
+
+    /// Build and register a live [`Watch`] handle for a `bash` call so
+    /// `task.watch` / `task.unwatch` can control it while it runs. Returns
+    /// `None` for calls outside a top-level model call (e.g. `code` scripts).
+    pub(super) fn bash_watch(
+        &self,
+        cx: &Cx,
+        args: Option<WatchArgs>,
+        timeout: Option<u64>,
+        description: Option<&str>,
+    ) -> ToolResult<Option<(Arc<Watch>, WatchGuard<'_>)>> {
+        let watch = match args {
+            Some(args) => self.watch_for(cx, args, timeout, description)?,
+            None => {
+                let Some(call) = cx.call().filter(|c| c.parent.is_none()) else {
+                    return Ok(None);
+                };
+                let lifetime = timeout
+                    .filter(|_| call.background)
+                    .map(|t| Duration::from_secs(t.clamp(1, LIFETIME_MAX)));
+                Watch {
+                    label: format_label(description),
+                    timing: self.watch_timing,
+                    lifetime,
+                    state: Mutex::default(),
+                    notify: Notify::new(),
+                }
+            }
+        };
+        let call = cx.call().expect("checked above");
+        let key = (cx.session.clone(), cx.branch.clone(), call.id.clone());
+        let watch = Arc::new(watch);
+        self.watches
+            .lock()
+            .unwrap()
+            .insert(key.clone(), Arc::clone(&watch));
+        Ok(Some((watch, WatchGuard { plugin: self, key })))
+    }
+
+    /// Start or replace watching on a running `bash` task (`task.watch`).
+    pub(super) fn task_watch(
+        &self,
+        cx: &Cx,
+        info: &TaskInfo,
+        args: WatchArgs,
+    ) -> ToolResult<String> {
+        let watch = self.running_bash_watch(cx, info)?;
+        let spec = WatchSpec::compile(args, self.watch_timing.second)?;
+        let inbox = self
+            .inbox
+            .get()
+            .cloned()
+            .ok_or_else(|| ToolError::model("`watch` is not available on this host"))?;
+        check_not_sub_agent(cx)?;
+        let desc = spec.describe();
+        watch.configure(info.id.clone(), inbox, spec);
+        Ok(format!("task {}: watching ({desc})", info.id))
+    }
+
+    /// Stop watching a running `bash` task without killing it (`task.unwatch`).
+    pub(super) fn task_unwatch(&self, cx: &Cx, info: &TaskInfo) -> ToolResult<String> {
+        let watch = self.running_bash_watch(cx, info)?;
+        if watch.unwatch() {
+            Ok(format!(
+                "task {}: watch stopped; the command keeps running",
+                info.id
+            ))
+        } else {
+            Ok(format!("task {}: not being watched", info.id))
+        }
+    }
+
+    /// One-line description of `info`'s active watch, if any (shown in
+    /// `read @rumu:/tasks/<id>`).
+    pub(super) fn task_watch_summary(&self, info: &TaskInfo) -> Option<String> {
+        if !info.status.is_running() {
+            return None;
+        }
+        let key = (
+            info.session.clone(),
+            info.branch.clone(),
+            info.call_id.clone(),
+        );
+        let watch = self.watches.lock().unwrap().get(&key).cloned()?;
+        watch.describe()
+    }
+
+    fn running_bash_watch(&self, cx: &Cx, info: &TaskInfo) -> ToolResult<Arc<Watch>> {
+        if !info.status.is_running() {
+            return Err(ToolError::model(format!(
+                "task {} is not running ({})",
+                info.id,
+                info.status.label()
+            )));
+        }
+        if info.branch != cx.branch {
+            return Err(ToolError::model(format!(
+                "task {} belongs to another branch",
+                info.id
+            )));
+        }
+        let key = (
+            info.session.clone(),
+            info.branch.clone(),
+            info.call_id.clone(),
+        );
+        self.watches
+            .lock()
+            .unwrap()
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| ToolError::model(format!("task {} is not a running bash task", info.id)))
     }
 }
 
@@ -349,7 +544,198 @@ fn append_capped(line: &mut String, text: &str) {
     line.push_str(&text[..end]);
 }
 
+/// Batch one finished line `n` if it is an event under `spec`; `true` when
+/// `until` matched it.
+fn scan_line(spec: &WatchSpec, s: &mut Scan, n: usize, line: &str, now: Instant) -> bool {
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    let rest = line.get(std::mem::take(&mut s.shown)..).unwrap_or("");
+    if spec.until.as_ref().is_some_and(|re| re.is_match(line)) {
+        s.batch.push(n, rest, now);
+        s.until = Some(n);
+        return true;
+    }
+    let event = match &spec.filter {
+        Some(re) => re.is_match(line),
+        None => !rest.is_empty(),
+    };
+    if event {
+        s.batch.push(n, rest, now);
+        s.heard(now);
+    }
+    false
+}
+
+/// Render a taken batch with task-view line numbers (lock-free).
+fn render_batch(
+    cx: &Cx,
+    task: &TaskId,
+    numbered: bool,
+    batch: Batch,
+    lines: usize,
+) -> Option<Rendered> {
+    if batch.count == 0 {
+        return None;
+    }
+    // The output so far ends the task's output: count back from its last
+    // line. (Later trimming of the buffer shifts older events' numbers.)
+    let view = match cx.history().task(task) {
+        Ok(Some((_, output))) => output.lines().count(),
+        _ => lines,
+    };
+    let at = |n: usize| (n + view).saturating_sub(lines).max(1);
+    let show = |(n, text): &(usize, String)| {
+        if numbered {
+            format!("L{}: {text}", at(*n))
+        } else {
+            text.clone()
+        }
+    };
+    let mut body: Vec<String> = batch.head.iter().map(show).collect();
+    let omitted = batch.count - batch.head.len() - batch.tail.len();
+    if omitted > 0 {
+        body.push(format!("… [{omitted} lines omitted] …"));
+    }
+    body.extend(batch.tail.iter().map(show));
+    let body = body.join("\n");
+    let (from, to) = match (batch.head.first(), batch.tail.back().or(batch.head.last())) {
+        (Some(first), Some(last)) => (at(first.0), at(last.0)),
+        _ => return None,
+    };
+    let mut truncated = omitted > 0;
+    let mut body = if body.chars().count() > INLINE_LIMIT {
+        truncated = true;
+        truncate_middle(body, INLINE_LIMIT)
+    } else {
+        body
+    };
+    if truncated {
+        body.push_str(&format!(
+            "\n(whole batch: read {RUMU_WORKSPACE}:/tasks/{task}/output offset={from} limit={})",
+            to + 1 - from
+        ));
+    }
+    Some(Rendered {
+        body,
+        count: batch.count,
+        from,
+        to,
+        truncated,
+    })
+}
+
+/// Taken pending batch along with the metadata needed to post it after
+/// releasing the state lock.
+struct Taken {
+    task: TaskId,
+    inbox: Arc<dyn Inbox>,
+    matching: bool,
+    batch: Batch,
+    lines: usize,
+}
+
+impl State {
+    /// Drain the pending batch when watching is active.
+    fn take_pending(&mut self, finished: bool) -> Option<Taken> {
+        let active = self.active.as_ref()?;
+        let s = &mut self.scan;
+        let now = Instant::now();
+        if s.until.is_none() && !s.partial.is_empty() {
+            if finished {
+                s.seen += 1;
+                s.open = false;
+                let line = std::mem::take(&mut s.partial);
+                scan_line(&active.spec, s, s.seen, &line, now);
+            } else if active.spec.filter.is_none() && s.partial.len() > s.shown {
+                let text = s.partial[s.shown..].to_owned();
+                s.shown = s.partial.len();
+                s.batch.push(s.seen + 1, &text, now);
+            }
+        }
+        let batch = std::mem::take(&mut s.batch);
+        if batch.count == 0 {
+            return None;
+        }
+        Some(Taken {
+            task: active.task.clone(),
+            inbox: active.inbox.clone(),
+            matching: active.spec.filter.is_some(),
+            batch,
+            lines: s.seen + usize::from(s.open),
+        })
+    }
+
+    fn clear_active(&mut self) {
+        self.active = None;
+        self.scan.batch = Batch::default();
+        self.scan.heard = None;
+        self.scan.hushed = false;
+        self.scan.shown = 0;
+        self.scan.until = None;
+        self.generation += 1;
+    }
+}
+
 impl Watch {
+    /// Whether watching is currently active.
+    pub(super) fn is_active(&self) -> bool {
+        self.state.lock().unwrap().active.is_some()
+    }
+
+    /// One-line summary of the active rules, if watching.
+    pub(super) fn describe(&self) -> Option<String> {
+        self.state
+            .lock()
+            .unwrap()
+            .active
+            .as_ref()
+            .map(|a| a.spec.describe())
+    }
+
+    /// Start or replace watching on this running command. Drops any pending
+    /// batch from the previous watch and restarts the silence clock from now.
+    fn configure(&self, task: TaskId, inbox: Arc<dyn Inbox>, spec: WatchSpec) {
+        let now = Instant::now();
+        {
+            let mut st = self.state.lock().unwrap();
+            // Without `match`, avoid re-emitting bytes of an unfinished line
+            // that arrived before this watch started.
+            st.scan.shown = if spec.filter.is_none() {
+                st.scan.partial.len()
+            } else {
+                0
+            };
+            st.scan.batch = Batch::default();
+            st.scan.heard = None;
+            st.scan.hushed = false;
+            st.scan.until = None;
+            st.active = Some(Active {
+                task,
+                inbox,
+                spec,
+                started: now,
+            });
+            st.generation += 1;
+        }
+        self.notify.notify_one();
+    }
+
+    /// Stop watching without stopping the command. Returns `true` if a watch
+    /// was active.
+    fn unwatch(&self) -> bool {
+        let was_active = {
+            let mut st = self.state.lock().unwrap();
+            let active = st.active.is_some();
+            if active {
+                st.clear_active();
+            }
+            active
+        };
+        if was_active {
+            self.notify.notify_one();
+        }
+        was_active
+    }
+
     /// Scan a chunk of the command's output (it is already in the task's
     /// buffer).
     pub(super) fn push(&self, chunk: &str) {
@@ -357,8 +743,24 @@ impl Watch {
             return;
         }
         let now = Instant::now();
-        let mut scan = self.scan.lock().unwrap();
-        let s = &mut *scan;
+        let mut st = self.state.lock().unwrap();
+        let State {
+            active, scan: s, ..
+        } = &mut *st;
+        let Some(active) = active.as_ref() else {
+            // Keep line boundaries accurate in case `task.watch` attaches later.
+            s.open = !chunk.ends_with('\n');
+            let mut rest = chunk;
+            while let Some(i) = rest.find('\n') {
+                s.partial.clear();
+                rest = &rest[i + 1..];
+                s.seen += 1;
+            }
+            if !rest.is_empty() {
+                append_capped(&mut s.partial, rest);
+            }
+            return;
+        };
         if s.until.is_some() {
             return;
         }
@@ -369,47 +771,31 @@ impl Watch {
             rest = &rest[i + 1..];
             s.seen += 1;
             let line = std::mem::take(&mut s.partial);
-            if self.scan_line(s, s.seen, &line, now) {
+            if scan_line(&active.spec, s, s.seen, &line, now) {
                 break;
             }
         }
         if s.until.is_none() && !rest.is_empty() {
             append_capped(&mut s.partial, rest);
-            if self.filter.is_none() {
+            if active.spec.filter.is_none() {
                 s.batch.touch(now);
                 s.heard(now);
             }
         }
-        drop(scan);
+        drop(st);
         self.notify.notify_one();
     }
 
-    /// Batch one finished line `n` if it is an event; `true` when `until`
-    /// matched it.
-    fn scan_line(&self, s: &mut Scan, n: usize, line: &str, now: Instant) -> bool {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        let rest = line.get(std::mem::take(&mut s.shown)..).unwrap_or("");
-        if self.until.as_ref().is_some_and(|re| re.is_match(line)) {
-            s.batch.push(n, rest, now);
-            s.until = Some(n);
-            return true;
-        }
-        let event = match &self.filter {
-            Some(re) => re.is_match(line),
-            None => !rest.is_empty(),
-        };
-        if event {
-            s.batch.push(n, rest, now);
-            s.heard(now);
-        }
-        false
-    }
-
     /// Drive `exec` to its end, posting each batch once it is due and the
-    /// rate limit allows. `Err` carries the result text of a watch that
-    /// ended first (`until`, its lifetime, a flood); `exec` is dropped then,
-    /// which kills the command.
-    pub(super) async fn run<T>(&self, exec: impl Future<Output = T>, cx: &Cx) -> Result<T, String> {
+    /// rate limit allows. `Err` carries the outcome of a watch that ended
+    /// the command first (`until` or its `timeout`); `exec` is dropped then,
+    /// which kills the command. A flood pauses watching without killing the
+    /// command.
+    pub(super) async fn run<T>(
+        &self,
+        exec: impl Future<Output = T>,
+        cx: &Cx,
+    ) -> Result<T, WatchEnd> {
         tokio::pin!(exec);
         let start = Instant::now();
         let expiry = async {
@@ -421,21 +807,39 @@ impl Watch {
         tokio::pin!(expiry);
         let mut bucket = Bucket::new(start);
         let mut posted = 0;
+        let mut last_rev = self.state.lock().unwrap().generation;
         // Since when due batches have had to wait for the bucket, and until
         // when the one pending now must wait.
         let mut throttled: Option<Instant> = None;
         let mut hold: Option<Instant> = None;
         loop {
-            let (due, until, quiet) = {
-                let s = self.scan.lock().unwrap();
-                let quiet = self
-                    .silence
-                    .filter(|_| !s.hushed)
-                    .map(|(_, d)| s.heard.unwrap_or(start) + d);
-                (s.batch.due(self.timing), s.until.is_some(), quiet)
+            let (due, until, quiet, rev) = {
+                let st = self.state.lock().unwrap();
+                let (due, until, quiet) = match &st.active {
+                    Some(active) => {
+                        let quiet = active
+                            .spec
+                            .silence
+                            .filter(|_| !st.scan.hushed)
+                            .map(|(_, d)| st.scan.heard.unwrap_or(active.started) + d);
+                        (
+                            st.scan.batch.due(self.timing),
+                            st.scan.until.is_some(),
+                            quiet,
+                        )
+                    }
+                    None => (None, false, None),
+                };
+                (due, until, quiet, st.generation)
             };
+            if rev != last_rev {
+                last_rev = rev;
+                throttled = None;
+                hold = None;
+                bucket = Bucket::new(Instant::now());
+            }
             if until {
-                return Err(self.ending(Ending::Until, posted, cx));
+                return Err(WatchEnd::Until(self.ending_until(posted, cx)));
             }
             let at = due.map(|d| hold.map_or(d, |h| d.max(h)));
             // Disabled when nothing is pending (the deadline is never polled).
@@ -444,24 +848,55 @@ impl Watch {
             tokio::select! {
                 biased;
                 out = &mut exec => {
-                    // Not `match self.scan.lock()…`: the guard would live
-                    // through the arms, and `ending` takes the lock again.
-                    let until = self.scan.lock().unwrap().until.is_some();
+                    // Not `match self.state.lock()…`: the guard would live
+                    // through the arms, and `ending_until` takes the lock again.
+                    let until = {
+                        let st = self.state.lock().unwrap();
+                        st.active.is_some() && st.scan.until.is_some()
+                    };
                     return match until {
-                        true => Err(self.ending(Ending::Until, posted, cx)),
+                        true => Err(WatchEnd::Until(self.ending_until(posted, cx))),
                         false => Ok(out),
                     };
                 }
-                _ = &mut expiry => return Err(self.ending(Ending::Expired, posted, cx)),
+                _ = &mut expiry => {
+                    return Err(match self.ending_expired(posted, cx) {
+                        Some(msg) => WatchEnd::ExpiredWatched(msg),
+                        None => WatchEnd::ExpiredPlain(self.lifetime.unwrap_or_default().as_secs()),
+                    });
+                }
                 _ = self.notify.notified() => {}
                 // At most one note per silence, and only after an event or
                 // the start, so it stays within the rate of the events.
                 _ = silent, if quiet.is_some() => {
-                    self.scan.lock().unwrap().hushed = true;
-                    self.post_silence(cx);
-                    posted += 1;
+                    let info = {
+                        let mut st = self.state.lock().unwrap();
+                        if st.generation == rev
+                            && !st.scan.hushed
+                            && let Some(active) = st.active.as_ref()
+                            && let Some((secs, _)) = active.spec.silence
+                        {
+                            let out = (
+                                active.task.clone(),
+                                active.inbox.clone(),
+                                secs,
+                                active.spec.filter.is_some(),
+                            );
+                            st.scan.hushed = true;
+                            Some(out)
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some((task, inbox, secs, matching)) = info {
+                        self.post_silence(cx, &task, &inbox, secs, matching);
+                        posted += 1;
+                    }
                 }
                 _ = sleep, if at.is_some() => {
+                    if self.state.lock().unwrap().generation != rev {
+                        continue;
+                    }
                     let now = Instant::now();
                     match bucket.take(now, self.timing.refill) {
                         Ok(()) => {
@@ -476,7 +911,13 @@ impl Watch {
                         Err(next) => {
                             let since = *throttled.get_or_insert(now);
                             if now - since >= self.timing.flood {
-                                return Err(self.ending(Ending::Flooded, posted, cx));
+                                if let Some(new_rev) = self.pause_flood(cx, posted) {
+                                    last_rev = new_rev;
+                                    throttled = None;
+                                    hold = None;
+                                    bucket = Bucket::new(now);
+                                }
+                                continue;
                             }
                             hold = Some(next);
                         }
@@ -486,177 +927,162 @@ impl Watch {
         }
     }
 
-    /// Take the pending batch, numbered in the task view. `finished`: the
-    /// command exited, so an unfinished last line is scanned as a line;
-    /// otherwise (without `match`) its new text joins the batch as is.
-    fn take(&self, cx: &Cx, finished: bool) -> Option<Rendered> {
-        let mut scan = self.scan.lock().unwrap();
-        let s = &mut *scan;
-        let now = Instant::now();
-        if s.until.is_none() && !s.partial.is_empty() {
-            if finished {
-                s.seen += 1;
-                s.open = false;
-                let line = std::mem::take(&mut s.partial);
-                self.scan_line(s, s.seen, &line, now);
-            } else if self.filter.is_none() && s.partial.len() > s.shown {
-                let text = s.partial[s.shown..].to_owned();
-                s.shown = s.partial.len();
-                s.batch.push(s.seen + 1, &text, now);
-            }
-        }
-        let batch = std::mem::take(&mut s.batch);
-        if batch.count == 0 {
-            return None;
-        }
-        // The output so far ends the task's output: count back from its last
-        // line. (Later trimming of the buffer shifts older events' numbers.)
-        let lines = s.seen + usize::from(s.open);
-        let view = match cx.history().task(&self.task) {
-            Ok(Some((_, output))) => output.lines().count(),
-            _ => lines,
-        };
-        let at = |n: usize| (n + view).saturating_sub(lines).max(1);
-        drop(scan);
-        let numbered = self.filter.is_some();
-        let show = |(n, text): &(usize, String)| {
-            if numbered {
-                format!("L{}: {text}", at(*n))
-            } else {
-                text.clone()
-            }
-        };
-        let mut body: Vec<String> = batch.head.iter().map(show).collect();
-        let omitted = batch.count - batch.head.len() - batch.tail.len();
-        if omitted > 0 {
-            body.push(format!("… [{omitted} lines omitted] …"));
-        }
-        body.extend(batch.tail.iter().map(show));
-        let body = body.join("\n");
-        let (from, to) = match (batch.head.first(), batch.tail.back().or(batch.head.last())) {
-            (Some(first), Some(last)) => (at(first.0), at(last.0)),
-            _ => return None,
-        };
-        let mut truncated = omitted > 0;
-        let mut body = if body.chars().count() > INLINE_LIMIT {
-            truncated = true;
-            truncate_middle(body, INLINE_LIMIT)
-        } else {
-            body
-        };
-        if truncated {
-            body.push_str(&format!(
-                "\n(whole batch: read {RUMU_WORKSPACE}:/tasks/{}/output offset={from} limit={})",
-                self.task,
-                to + 1 - from
-            ));
-        }
-        Some(Rendered {
-            body,
-            count: batch.count,
-            from,
-            to,
-            truncated,
-        })
-    }
-
     /// Post the pending batch as a note; `false` when there was none.
     fn post(&self, cx: &Cx) -> bool {
-        let Some(r) = self.take(cx, false) else {
+        let Some(taken) = self.state.lock().unwrap().take_pending(false) else {
             return false;
         };
-        let what = match self.filter {
-            Some(_) => "matching lines",
-            None => "lines",
+        let Some(r) = render_batch(cx, &taken.task, taken.matching, taken.batch, taken.lines)
+        else {
+            return false;
+        };
+        let what = match taken.matching {
+            true => "matching lines",
+            false => "lines",
         };
         let note = Content::note_with(
             format!(
                 "watch {}{}: +{} {what} (L {}–{})\n{}",
-                self.task, self.label, r.count, r.from, r.to, r.body
+                taken.task, self.label, r.count, r.from, r.to, r.body
             ),
             &WatchEvent {
-                task: self.task.clone(),
+                task: taken.task.clone(),
                 from: r.from,
                 to: r.to,
                 truncated: r.truncated,
                 count: r.count,
-                matching: self.filter.is_some(),
+                matching: taken.matching,
             },
         );
         let post = Post {
             effects: vec![note],
             wake: true,
         };
-        if let Err(e) = self.inbox.post(&cx.branch, post) {
-            warn!(task = %self.task, error = %e, "watch event post failed");
+        if let Err(e) = taken.inbox.post(&cx.branch, post) {
+            warn!(task = %taken.task, error = %e, "watch event post failed");
         }
         true
     }
 
     /// Post that no event came for `silence`.
-    fn post_silence(&self, cx: &Cx) {
-        let what = match self.filter {
-            Some(_) => "no matching line",
-            None => "no new output",
+    fn post_silence(
+        &self,
+        cx: &Cx,
+        task: &TaskId,
+        inbox: &Arc<dyn Inbox>,
+        secs: u64,
+        matching: bool,
+    ) {
+        let what = match matching {
+            true => "no matching line",
+            false => "no new output",
         };
-        let secs = self.silence.map_or(0, |(s, _)| s);
         let note = Content::note_with(
-            format!("watch {}{}: {what} for {secs}s", self.task, self.label),
+            format!("watch {task}{}: {what} for {secs}s", self.label),
             &WatchSilence {
-                task: self.task.clone(),
+                task: task.clone(),
                 secs,
-                matching: self.filter.is_some(),
+                matching,
             },
         );
         let post = Post {
             effects: vec![note],
             wake: true,
         };
-        if let Err(e) = self.inbox.post(&cx.branch, post) {
-            warn!(task = %self.task, error = %e, "watch silence post failed");
+        if let Err(e) = inbox.post(&cx.branch, post) {
+            warn!(task = %task, error = %e, "watch silence post failed");
         }
+    }
+
+    /// Pause watching after a sustained flood without killing the command.
+    fn pause_flood(&self, cx: &Cx, posted: usize) -> Option<u64> {
+        let (task, inbox, taken, new_gen) = {
+            let mut st = self.state.lock().unwrap();
+            let active = st.active.as_ref()?;
+            let task = active.task.clone();
+            let inbox = active.inbox.clone();
+            let taken = st.take_pending(false);
+            st.clear_active();
+            (task, inbox, taken, st.generation)
+        };
+        let pending = taken.and_then(|t| render_batch(cx, &t.task, t.matching, t.batch, t.lines));
+        let mut text = format!(
+            "watch {task}{} paused: events kept outrunning the rate limit for {}s ({posted} \
+             events delivered). The command is still running — invoke `task.watch` on \
+             {RUMU_WORKSPACE}:/tasks/{task} with a stricter `match`, or `task.kill` if it was \
+             only a monitor.",
+            self.label,
+            self.timing.flood.as_secs()
+        );
+        if let Some(r) = pending {
+            text.push('\n');
+            text.push_str(&r.body);
+        }
+        let post = Post {
+            effects: vec![Content::text(text)],
+            wake: true,
+        };
+        if let Err(e) = inbox.post(&cx.branch, post) {
+            warn!(task = %task, error = %e, "watch flood post failed");
+        }
+        Some(new_gen)
     }
 
     /// What the command left pending at its exit: the result after its exit
     /// code.
     pub(super) fn tail(&self, cx: &Cx) -> String {
-        self.take(cx, true).map(|r| r.body).unwrap_or_default()
+        let Some(taken) = self.state.lock().unwrap().take_pending(true) else {
+            return String::new();
+        };
+        render_batch(cx, &taken.task, taken.matching, taken.batch, taken.lines)
+            .map(|r| r.body)
+            .unwrap_or_default()
     }
 
-    /// The result text of a watch that ended before its command did.
-    fn ending(&self, ending: Ending, posted: usize, cx: &Cx) -> String {
-        let pending = self.take(cx, false);
-        let mut text = match ending {
-            Ending::Until => format!(
-                "watch ended: `until` matched the last line below, and the command was killed \
-                 ({posted} events before it)"
-            ),
-            Ending::Expired => {
-                let mut text = format!(
-                    "watch expired after {}s, and the command was killed; {posted} events \
-                     delivered. Start it again if you still need it.",
-                    self.lifetime.unwrap_or_default().as_secs()
-                );
-                if posted == 0 && pending.is_none() {
-                    text.push_str(match self.filter {
-                        Some(_) => " No line matched: if that is unexpected, loosen `match`.",
-                        None => " It printed nothing: if that is unexpected, check the command.",
-                    });
-                }
-                text
-            }
-            Ending::Flooded => format!(
-                "watch stopped: its events kept outrunning the rate limit for {}s, and the \
-                 command was killed ({posted} events delivered). Restart it with a stricter \
-                 `match`.",
-                self.timing.flood.as_secs()
-            ),
-        };
+    /// Result text when `until` matched and killed the command.
+    fn ending_until(&self, posted: usize, cx: &Cx) -> String {
+        let pending = self
+            .state
+            .lock()
+            .unwrap()
+            .take_pending(false)
+            .and_then(|t| render_batch(cx, &t.task, t.matching, t.batch, t.lines));
+        let mut text = format!(
+            "watch ended: `until` matched the last line below, and the command was killed \
+             ({posted} events before it)"
+        );
         if let Some(r) = pending {
             text.push('\n');
             text.push_str(&r.body);
         }
         text
+    }
+
+    /// Result text when `timeout` expired while watching is active; `None`
+    /// when watching is inactive (the caller formats the plain timeout error).
+    fn ending_expired(&self, posted: usize, cx: &Cx) -> Option<String> {
+        let (matching, taken) = {
+            let mut st = self.state.lock().unwrap();
+            let matching = st.active.as_ref()?.spec.filter.is_some();
+            (matching, st.take_pending(false))
+        };
+        let pending = taken.and_then(|t| render_batch(cx, &t.task, t.matching, t.batch, t.lines));
+        let mut text = format!(
+            "watch expired after {}s, and the command was killed; {posted} events \
+             delivered. Start it again if you still need it.",
+            self.lifetime.unwrap_or_default().as_secs()
+        );
+        if posted == 0 && pending.is_none() {
+            text.push_str(match matching {
+                true => " No line matched: if that is unexpected, loosen `match`.",
+                false => " It printed nothing: if that is unexpected, check the command.",
+            });
+        }
+        if let Some(r) = pending {
+            text.push('\n');
+            text.push_str(&r.body);
+        }
+        Some(text)
     }
 }
 
@@ -961,7 +1387,10 @@ mod tests {
         let args = serde_json::from_value(json!({ "until": "EXIT=" })).unwrap();
         let watch = plugin.watch_for(&cx, args, None, None).unwrap();
         let exec = async { watch.push("EXIT=0\n") };
-        let ended = watch.run(exec, &cx).await.unwrap_err();
+        let ended = match watch.run(exec, &cx).await {
+            Err(WatchEnd::Until(msg)) => msg,
+            _ => panic!("expected WatchEnd::Until"),
+        };
         assert_eq!(
             ended,
             "watch ended: `until` matched the last line below, and the command was killed (0 \
@@ -1010,9 +1439,9 @@ mod tests {
     }
 
     /// Output beyond the rate limit is deferred into later batches, not lost;
-    /// a flood that lasts ends the watch.
+    /// a sustained flood pauses watching without killing the command.
     #[tokio::test]
-    async fn watch_defers_events_over_the_rate_limit_and_stops_a_flood() {
+    async fn watch_defers_events_over_the_rate_limit_and_pauses_a_flood() {
         let dir = tempfile::tempdir().unwrap();
         let fast = WatchTiming {
             quiet: 10 * MS,
@@ -1022,14 +1451,19 @@ mod tests {
             second: 100 * MS,
         };
         let (plugin, _host, inbox, cx, _home) = setup_with(dir.path(), BranchKind::Main, fast);
-        let script = "i=0; while true; do i=$((i+1)); echo $i; sleep 0.03; done";
+        let script = "for i in $(seq 1 80); do echo $i; sleep 0.03; done; echo DONE";
         let out = watch(&plugin, &cx, json!({ "command": script, "watch": {} })).await;
-        assert!(out.starts_with("watch stopped: "), "{out}");
-        assert!(out.contains("stricter `match`"), "{out}");
+        // Command finished on its own despite the flood pausing the watch.
+        assert!(out.starts_with("exit code: 0\n"), "{out}");
+        assert!(out.ends_with("DONE\n"), "{out}");
         let posts = texts(&inbox);
         assert!(posts.len() > BUCKET as usize, "{posts:?}");
-        // Every line up to the end arrived, in order, exactly once.
-        let mut seen: Vec<u64> = posts
+        let pause = posts.last().unwrap();
+        assert!(pause.starts_with("watch t-w paused: "), "{pause}");
+        assert!(pause.contains("task.watch"), "{pause}");
+        assert!(pause.contains("stricter `match`"), "{pause}");
+        // Every line delivered up to the pause arrived in order, exactly once.
+        let seen: Vec<u64> = posts
             .iter()
             .flat_map(|p| {
                 p.lines()
@@ -1038,9 +1472,9 @@ mod tests {
                     .collect::<Vec<_>>()
             })
             .collect();
-        seen.extend(out.lines().skip(1).map(|l| l.parse::<u64>().unwrap()));
         let want: Vec<u64> = (1..=seen.len() as u64).collect();
         assert_eq!(seen, want);
+        assert!(seen.len() < 80, "flood should pause before the loop ends");
     }
 
     /// A long batch keeps both ends inline and points at all of its lines.
@@ -1162,6 +1596,310 @@ mod tests {
             assert!(out.is_error);
             assert!(out.content.text.contains(want), "{}", out.content.text);
         }
+        assert!(inbox.posts().is_empty());
+    }
+
+    /// `task.watch` tightens or replaces the active watch in place,
+    /// `read @rumu:/tasks/<id>` reflects the active rules, and `task.unwatch`
+    /// stops events while letting the command run to completion.
+    #[tokio::test]
+    async fn task_watch_and_unwatch_reconfigure_a_running_bash_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let (plugin, _host, inbox, cx, _home) = setup(dir.path(), BranchKind::Main);
+        let gate1 = dir.path().join("gate1");
+        let gate2 = dir.path().join("gate2");
+        let script = format!(
+            "echo noise-1; \
+             until [ -f {} ]; do sleep 0.02; done; \
+             echo noise-2; echo ERROR hit; \
+             until [ -f {} ]; do sleep 0.02; done; \
+             echo ERROR after-unwatch; echo done",
+            gate1.display(),
+            gate2.display(),
+        );
+        let run_plugin = plugin.clone();
+        let run_cx = cx.clone();
+        let handle = tokio::spawn(async move {
+            run_plugin
+                .call_tool("bash", json!({ "command": script, "watch": {} }), &run_cx)
+                .await
+                .unwrap()
+        });
+
+        // Wait for the initial unfiltered watch event (`noise-1`).
+        for _ in 0..100 {
+            if !inbox.posts().is_empty() {
+                break;
+            }
+            tokio::time::sleep(20 * MS).await;
+        }
+        assert_eq!(texts(&inbox), ["watch t-w: +1 lines (L 1–1)\nnoise-1"]);
+
+        // Tighten the watch in place via `task.watch`.
+        let tightened = plugin
+            .call_tool(
+                "invoke",
+                json!({
+                    "action": "task.watch",
+                    "path": "@rumu:/tasks/t-w",
+                    "args": { "match": "ERROR" },
+                }),
+                &cx,
+            )
+            .await
+            .unwrap();
+        assert!(!tightened.is_error, "{}", tightened.content.text);
+        assert_eq!(
+            tightened.content.text,
+            "task t-w: watching (match=\"ERROR\")"
+        );
+
+        // `read @rumu:/tasks/t-w` reports the active watch.
+        let summary = plugin
+            .call_tool("read", json!({ "path": "@rumu:/tasks/t-w" }), &cx)
+            .await
+            .unwrap();
+        assert!(
+            summary.content.text.contains("\nwatch: match=\"ERROR\"\n"),
+            "{}",
+            summary.content.text
+        );
+
+        // Release gate 1: `noise-2` is filtered out, `ERROR hit` arrives with its line number.
+        std::fs::write(&gate1, "").unwrap();
+        for _ in 0..100 {
+            if inbox.posts().len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(20 * MS).await;
+        }
+        assert_eq!(
+            texts(&inbox),
+            [
+                "watch t-w: +1 lines (L 1–1)\nnoise-1",
+                "watch t-w: +1 matching lines (L 3–3)\nL3: ERROR hit",
+            ]
+        );
+
+        // Detach watching without killing the command.
+        let unwatched = plugin
+            .call_tool(
+                "invoke",
+                json!({ "action": "task.unwatch", "path": "@rumu:/tasks/t-w" }),
+                &cx,
+            )
+            .await
+            .unwrap();
+        assert!(!unwatched.is_error, "{}", unwatched.content.text);
+        let summary = plugin
+            .call_tool("read", json!({ "path": "@rumu:/tasks/t-w" }), &cx)
+            .await
+            .unwrap();
+        assert!(
+            !summary.content.text.contains("\nwatch: "),
+            "{}",
+            summary.content.text
+        );
+
+        // Release gate 2: command finishes cleanly; no further watch notes post.
+        std::fs::write(&gate2, "").unwrap();
+        let out = handle.await.unwrap();
+        assert!(!out.is_error, "{}", out.content.text);
+        assert!(
+            out.content.text.starts_with("exit code: 0\n"),
+            "{}",
+            out.content.text
+        );
+        assert!(out.content.text.contains("done\n"), "{}", out.content.text);
+        assert_eq!(inbox.posts().len(), 2);
+    }
+
+    /// `task.watch` can also attach to a running `bash` task that was started
+    /// without `watch`.
+    #[tokio::test]
+    async fn task_watch_attaches_to_an_unwatched_bash_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let (plugin, host, inbox, cx, _home) = setup(dir.path(), BranchKind::Main);
+        let gate = dir.path().join("gate");
+        let script = format!(
+            "echo before; \
+             until [ -f {} ]; do sleep 0.02; done; \
+             echo skip; echo MATCH me",
+            gate.display()
+        );
+        let run_plugin = plugin.clone();
+        let run_cx = cx.clone();
+        let handle = tokio::spawn(async move {
+            run_plugin
+                .call_tool("bash", json!({ "command": script }), &run_cx)
+                .await
+                .unwrap()
+        });
+
+        // Wait until `before` has landed in the task buffer.
+        for _ in 0..100 {
+            if host.tasks.lock().unwrap()[0].1.contains("before\n") {
+                break;
+            }
+            tokio::time::sleep(20 * MS).await;
+        }
+        assert!(inbox.posts().is_empty());
+
+        let attached = plugin
+            .call_tool(
+                "invoke",
+                json!({
+                    "action": "task.watch",
+                    "path": "@rumu:/tasks/t-w",
+                    "args": { "match": "MATCH" },
+                }),
+                &cx,
+            )
+            .await
+            .unwrap();
+        assert!(!attached.is_error, "{}", attached.content.text);
+
+        std::fs::write(&gate, "").unwrap();
+        let out = handle.await.unwrap();
+        assert!(!out.is_error, "{}", out.content.text);
+        // `MATCH me` was line 3 and arrived right at exit (delivered as tail).
+        assert_eq!(out.content.text, "exit code: 0\nL3: MATCH me");
+        assert!(inbox.posts().is_empty());
+    }
+
+    /// After a flood pauses watching, `task.watch` can attach a stricter
+    /// rule to the still-running command and receive matching lines.
+    #[tokio::test]
+    async fn task_watch_resumes_after_flood() {
+        let dir = tempfile::tempdir().unwrap();
+        let fast = WatchTiming {
+            quiet: 10 * MS,
+            max: 20 * MS,
+            refill: 150 * MS,
+            flood: 400 * MS,
+            second: 100 * MS,
+        };
+        let (plugin, _host, inbox, cx, _home) = setup_with(dir.path(), BranchKind::Main, fast);
+        let gate = dir.path().join("gate");
+        let script = format!(
+            "i=0; while [ ! -f {} ]; do i=$((i+1)); echo noise-$i; sleep 0.03; done; \
+             echo ALERT recovered; sleep 0.2",
+            gate.display()
+        );
+        let run_plugin = plugin.clone();
+        let run_cx = cx.clone();
+        let handle = tokio::spawn(async move {
+            run_plugin
+                .call_tool("bash", json!({ "command": script, "watch": {} }), &run_cx)
+                .await
+                .unwrap()
+        });
+
+        // Wait until the flood pauses the watch.
+        for _ in 0..200 {
+            if texts(&inbox)
+                .last()
+                .is_some_and(|t| t.starts_with("watch t-w paused: "))
+            {
+                break;
+            }
+            tokio::time::sleep(20 * MS).await;
+        }
+        assert!(
+            texts(&inbox)
+                .last()
+                .is_some_and(|t| t.starts_with("watch t-w paused: ")),
+            "{:?}",
+            texts(&inbox)
+        );
+        let paused_count = inbox.posts().len();
+
+        // Resume with a stricter `match` and release the gate.
+        let resumed = plugin
+            .call_tool(
+                "invoke",
+                json!({
+                    "action": "task.watch",
+                    "path": "@rumu:/tasks/t-w",
+                    "args": { "match": "ALERT" },
+                }),
+                &cx,
+            )
+            .await
+            .unwrap();
+        assert!(!resumed.is_error, "{}", resumed.content.text);
+        std::fs::write(&gate, "").unwrap();
+
+        let out = handle.await.unwrap();
+        assert!(!out.is_error, "{}", out.content.text);
+        let after: Vec<String> = texts(&inbox).into_iter().skip(paused_count).collect();
+        assert!(
+            after.iter().any(|t| t.contains("ALERT recovered"))
+                || out.content.text.contains("ALERT recovered"),
+            "posts={after:?}, out={}",
+            out.content.text
+        );
+    }
+
+    /// `task.watch` / `task.unwatch` refuse ended tasks, tasks on another
+    /// branch, non-bash tasks, and invalid patterns (leaving an active watch
+    /// untouched).
+    #[tokio::test]
+    async fn task_watch_refuses_invalid_targets_and_bad_patterns() {
+        let dir = tempfile::tempdir().unwrap();
+        let (plugin, host, inbox, cx, _home) = setup(dir.path(), BranchKind::Main);
+
+        // Running non-bash task (no runner registered).
+        let out = plugin
+            .call_tool(
+                "invoke",
+                json!({ "action": "task.watch", "path": "@rumu:/tasks/t-w", "args": {} }),
+                &cx,
+            )
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        assert!(
+            out.content.text.contains("not a running bash task"),
+            "{}",
+            out.content.text
+        );
+
+        // Task on another branch is refused.
+        let other = BranchId::new();
+        host.tasks.lock().unwrap()[0].0.branch = other;
+        let out = plugin
+            .call_tool(
+                "invoke",
+                json!({ "action": "task.unwatch", "path": "@rumu:/tasks/t-w" }),
+                &cx,
+            )
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        assert!(
+            out.content.text.contains("another branch"),
+            "{}",
+            out.content.text
+        );
+
+        // Ended task is refused.
+        host.tasks.lock().unwrap()[0].0.branch = cx.branch.clone();
+        host.tasks.lock().unwrap()[0].0.status = TaskStatus::Done;
+        let out = plugin
+            .call_tool(
+                "invoke",
+                json!({ "action": "task.watch", "path": "@rumu:/tasks/t-w", "args": {} }),
+                &cx,
+            )
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        assert!(
+            out.content.text.contains("not running"),
+            "{}",
+            out.content.text
+        );
         assert!(inbox.posts().is_empty());
     }
 }

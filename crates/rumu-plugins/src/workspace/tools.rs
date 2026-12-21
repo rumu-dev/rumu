@@ -16,7 +16,7 @@ use serde_json::Value;
 use super::backend::{Backend, BackendError, ExecOutput, is_not_found, probe_uname, sh_quote};
 use super::patch;
 use super::vfs::bad_scope;
-use super::watch::WatchArgs;
+use super::watch::{WatchArgs, WatchEnd};
 use super::{WorkspacePlugin, usable_ctl_dir};
 use crate::Result;
 use rumu_core::Cx;
@@ -353,8 +353,8 @@ stdout+stderr (truncated to ~20k chars) and the exit code. A call still running 
 killed at its `timeout`, only when given. Disabled on read-only \
 workspaces and on the `@rumu` workspace. Give every call a \
 `description` (5-10 words, active voice): the transcript shows it as the call's summary. \
-`watch` (with `background: true`) delivers new output lines as notes that wake you, until the command exits, `until` matches, `task.kill` \
-or its lifetime ends. Prefer `match`/`until` \
+`watch` (with `background: true`) delivers new output lines as notes that wake you, until the command exits, `until` matches, `task.unwatch`/`task.kill` \
+or its lifetime ends (invoke `task.watch` on `@rumu:/tasks/<id>` to adjust or add one while it runs). Prefer `match`/`until` \
 to piping into grep (pipes buffer lines), and make `match` cover failures too (Traceback, \
 Error, Killed): silence is not success. Use `tail`, not `| tail`, to keep only the end of \
 the output."
@@ -1063,10 +1063,7 @@ impl WorkspacePlugin {
         if ws.read_only {
             return Err(read_only_err(&ws, "bash is disabled"));
         }
-        let watch = match args.watch {
-            Some(w) => Some(self.watch_for(cx, w, args.timeout, args.description.as_deref())?),
-            None => None,
-        };
+        let watch = self.bash_watch(cx, args.watch, args.timeout, args.description.as_deref())?;
         let effects = self.maybe_inject_agents(cx, &ws).await;
         let backend = self.backend_for(&ws);
         let command = with_scratch_dir(state, &ws, &args.command);
@@ -1076,59 +1073,52 @@ impl WorkspacePlugin {
         // ends when the command exits, at its `timeout` if it has one,
         // when `task.kill` kills it, or when its owner aborts.
         let mut seen = String::new();
+        let watch_push = watch.as_ref().map(|(w, _)| std::sync::Arc::clone(w));
         let mut on_chunk = |chunk: &str| {
             cx.progress(Progress::Append(chunk.to_owned()));
-            if let Some(watch) = &watch {
+            if let Some(watch) = &watch_push {
                 watch.push(chunk);
             }
             seen.push_str(chunk);
             keep_tail(&mut seen, KILLED_TAIL_BYTES);
         };
-        let lifetime = args
-            .timeout
-            .filter(|_| watch.is_none() && cx.call().is_some_and(|c| c.background))
-            .map(|t| std::time::Duration::from_secs(t.clamp(1, super::watch::LIFETIME_MAX)));
-        let exec: std::result::Result<ExecOutput, BackendError> = if let Some(watch) = &watch {
-            let exec = backend.exec(&command, &mut on_chunk);
-            match watch.run(exec, cx).await {
-                Ok(exec) => exec,
-                Err(ended) => return Ok(ToolOutput::ok(ended).with_effects(effects)),
-            }
-        } else if let Some(lifetime) = lifetime {
-            // Dropping the exec at the deadline kills the whole process tree.
-            let exec = tokio::time::timeout(lifetime, backend.exec(&command, &mut on_chunk)).await;
-            match exec {
-                Ok(exec) => exec,
-                Err(_) => {
-                    let mut text = format!(
-                        "killed at its timeout: still running after {}s, so the command and its \
-                         whole process tree were killed",
-                        lifetime.as_secs()
-                    );
-                    if seen.is_empty() {
-                        text.push_str("; it printed nothing");
-                    } else {
-                        text.push_str("; its last output:\n");
-                        text.push_str(&last_lines(
-                            seen,
-                            Some(args.tail.unwrap_or(KILLED_TAIL_LINES)),
-                        ));
+        let exec: std::result::Result<ExecOutput, BackendError> =
+            if let Some((watch, _guard)) = &watch {
+                let exec = backend.exec(&command, &mut on_chunk);
+                match watch.run(exec, cx).await {
+                    Ok(exec) => exec,
+                    Err(WatchEnd::Until(ended) | WatchEnd::ExpiredWatched(ended)) => {
+                        return Ok(ToolOutput::ok(ended).with_effects(effects));
                     }
-                    return Ok(ToolOutput::err(text).with_effects(effects));
+                    Err(WatchEnd::ExpiredPlain(secs)) => {
+                        let mut text = format!(
+                            "killed at its timeout: still running after {secs}s, so the command \
+                             and its whole process tree were killed"
+                        );
+                        if seen.is_empty() {
+                            text.push_str("; it printed nothing");
+                        } else {
+                            text.push_str("; its last output:\n");
+                            text.push_str(&last_lines(
+                                seen,
+                                Some(args.tail.unwrap_or(KILLED_TAIL_LINES)),
+                            ));
+                        }
+                        return Ok(ToolOutput::err(text).with_effects(effects));
+                    }
                 }
-            }
-        } else {
-            backend.exec(&command, &mut on_chunk).await
-        };
+            } else {
+                backend.exec(&command, &mut on_chunk).await
+            };
         match exec {
             Ok(out) => Ok(BashOutcome {
                 code: out.code,
-                // A watch already posted the rest: the result (and so the
-                // completion note) carries only what is still pending.
+                // An active watch already posted the rest: the result (and so
+                // the completion note) carries only what is still pending.
                 output: last_lines(
                     match &watch {
-                        Some(watch) => watch.tail(cx),
-                        None => out.combined,
+                        Some((watch, _)) if watch.is_active() => watch.tail(cx),
+                        _ => out.combined,
                     },
                     args.tail,
                 ),
