@@ -65,7 +65,6 @@ import { requestComposerFocus } from '../lib/state/ui'
 import { relTime } from '../lib/util'
 import AssistantAvatar from './brand/AssistantAvatar.vue'
 import ProjectSeal from './brand/ProjectSeal.vue'
-import RumuCat from './brand/RumuCat.vue'
 import RumuMark from './brand/RumuMark.vue'
 import ConfirmPrompt from './ui/ConfirmPrompt.vue'
 import SessionDot from './ui/SessionDot.vue'
@@ -757,7 +756,7 @@ const otherLocale = computed<Locale>(
       @click="page('assistants')"
     >
       <span class="flex size-5 flex-none items-center justify-center leading-0">
-        <RumuCat :size="18" />
+        <Icon name="cat" :size="16" class="text-brand" />
       </span>
       <span class="flex-1">{{ t('assistants.title') }}</span>
       <span class="text-micro text-ink-3 tabular-nums">{{ state.assistants.length }}</span>

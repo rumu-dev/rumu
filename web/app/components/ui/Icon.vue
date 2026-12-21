@@ -170,7 +170,18 @@ const paths: Record<string, string> = {
       aria-hidden="true"
       :style="{ verticalAlign: `calc((1cap - ${size}px) / 2)` }"
     >
-      <path :d="paths[props.name] ?? paths.note" />
+      <template v-if="props.name === 'cat'">
+        <path
+          d="M 3.4 14.2 C 3.4 10.4 4.1 6.8 5.5 4.9 C 6.2 4.0 7.5 4.4 9.0 6.5 Q 12 6.0 15.0 6.5 C 16.5 4.4 17.8 4.0 18.5 4.9 C 19.9 6.8 20.6 10.4 20.6 14.2 C 20.6 18.4 18.2 19.8 12.0 19.8 C 5.8 19.8 3.4 18.4 3.4 14.2 Z"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linejoin="round"
+        />
+        <rect x="8.3" y="11.4" width="1.9" height="3.4" rx="0.95" />
+        <rect x="13.8" y="11.4" width="1.9" height="3.4" rx="0.95" />
+      </template>
+      <path v-else :d="paths[props.name] ?? paths.note" />
     </svg>
   </span>
 </template>

@@ -9,7 +9,6 @@ import { layout, leaveItem } from '../../lib/layout'
 import { SWAP } from '../../lib/motion'
 import { openPage } from '../../lib/router'
 import { connected, refreshAssistants, state } from '../../lib/store'
-import RumuCat from '../brand/RumuCat.vue'
 import Icon from '../ui/Icon.vue'
 import Modal from '../ui/Modal.vue'
 import AssistantCard from './AssistantCard.vue'
@@ -38,10 +37,12 @@ watch(connected, (up) => up && void refreshAssistants(), { immediate: true })
 </script>
 
 <template>
-  <PageSheet :title="t('assistants.title')" :count="inSheet ? undefined : assistants.length">
-    <template #icon>
-      <RumuCat :size="18" class="flex-none" />
-    </template>
+  <PageSheet
+    :title="t('assistants.title')"
+    :count="inSheet ? undefined : assistants.length"
+    icon="cat"
+    tone="text-brand"
+  >
     <template #title>
       <template v-if="inSheet">
         <button

@@ -15,11 +15,15 @@ const ASSETS = new Set(SHELL)
 self.addEventListener('install', (event) => {
   // Safe to take over at once: pages load index.html from the network when
   // they can, and the precached files are content-hashed, so a page never
-  // gets one build's file under another build's name.
+  // gets one build's file under another build's name. Non-hashed top-level
+  // assets (manifest, icons) bypass the HTTP cache on install so icon
+  // updates aren't masked by stale entries.
   event.waitUntil(
     caches
       .open(CACHE)
-      .then((cache) => cache.addAll(SHELL))
+      .then((cache) =>
+        cache.addAll(SHELL.map((u) => (u.startsWith('/_nuxt/') ? u : new Request(u, { cache: 'reload' })))),
+      )
       .then(() => self.skipWaiting()),
   )
 })
@@ -43,19 +47,23 @@ self.addEventListener('fetch', (event) => {
   // /ws, /auth and /blobs stay with the network and the server's own headers.
   if (req.mode === 'navigate') {
     if (/^\/(ws|auth|blobs)(\/|$)/.test(url.pathname)) return
-    event.respondWith(page(req))
+    event.respondWith(networkFirst(req, '/index.html'))
+  } else if (url.pathname === '/site.webmanifest' || (url.search && ASSETS.has(url.pathname))) {
+    // Always fetch the manifest and versioned icon URLs from the network so
+    // the browser's PWA update check sees new icons on the first load.
+    event.respondWith(networkFirst(req, url.pathname))
   } else if (ASSETS.has(url.pathname)) {
     event.respondWith(caches.match(url.pathname).then((hit) => hit ?? fetch(req)))
   }
 })
 
-/** Network first, so the page matches the server it talks to; the cached
- *  shell only when the server cannot be reached. */
-async function page(req) {
+/** Network first, so the page and manifest match the server they talk to; the
+ *  cached shell only when the server cannot be reached. */
+async function networkFirst(req, fallback) {
   try {
     return await fetch(req)
   } catch (err) {
-    const shell = await caches.match('/index.html')
+    const shell = await caches.match(fallback)
     if (shell) return shell
     throw err
   }
