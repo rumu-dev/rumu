@@ -4938,6 +4938,11 @@ async fn moves_ask_each_end_on_its_own() {
     assert_eq!(out_of["kind"], "card_delete");
     assert_eq!(out_of["deck"], "user");
     assert_eq!(out_of["moved_to"]["deck"], "team");
+    assert_eq!(out_of["patch"]["kind"], "delete", "{out_of}");
+    assert_eq!(
+        out_of["patch"]["hunks"][0]["lines"],
+        json!(["-one", "-two"])
+    );
     assert!(crate::testutil::card_text(home.path(), "user", "x").is_some());
     assert!(crate::testutil::card_text(home.path(), "team", "x").is_none());
 
@@ -5068,6 +5073,8 @@ async fn cards_are_deleted_after_a_read() {
     let request = host.decisions.lock().unwrap().last().cloned().unwrap();
     assert_eq!(request["kind"], "card_delete");
     assert_eq!(request["content"], "user fact\n");
+    assert_eq!(request["patch"]["kind"], "delete", "{request}");
+    assert_eq!(request["patch"]["hunks"][0]["lines"], json!(["-user fact"]));
     assert!(crate::testutil::card_text(home.path(), "user", "u").is_some());
 
     // Directories and other roots are refused.

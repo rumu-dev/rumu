@@ -27,7 +27,6 @@ import { t } from '../../i18n'
 import { catOf } from '../../lib/assistantFace'
 import { answerDecision, holdDecision, state } from '../../lib/store'
 import type { DecisionScope, FilePatch, PendingDecision } from '../../lib/types'
-import { splitLines } from '../../lib/diff'
 import RumuCat from '../brand/RumuCat.vue'
 import Icon from '../ui/Icon.vue'
 import Popover from '../ui/Popover.vue'
@@ -43,7 +42,11 @@ const current = computed(() => pending.value[0] ?? null)
 const shown = shallowRef<PendingDecision | null>(current.value)
 /** Folded down to the title row. */
 const folded = ref(false)
+/** The (?) beside the answers is open: Escape is its to close, not a
+ *  decline of the request. */
+const helpOpen = ref(false)
 watch(current, (d, prev) => {
+  if (d?.id !== prev?.id) helpOpen.value = false
   if (d) {
     shown.value = d
     // A hold replaces the request object; that is no new request.
@@ -89,56 +92,26 @@ interface RequestView {
   /** A card shown as diff rows: what a write changes, a new card all added
    *  (`args.content`, no patch), a removed one all removed. */
   diff?: { patch: FilePatch | null; args: Record<string, unknown> | null; path: string }
-  /** What "allow for this session" / "always allow" would cover, shown
-   *  on hovering those buttons. */
-  scope?: { session: string; always: string }
+  /** What a lasting answer ("allow for this session" / "always allow")
+   *  covers for this kind of request, shown in the (?) popover. */
+  scope?: string
 }
 
 /** What a lasting answer covers, by the kind of action asked about. A grant
  *  is per action and per target, never per request: one write grant covers
  *  writing, deleting and moving any card of the deck, one create grant any
  *  new deck. Requests that change grants are once-only and show none. */
-type GrantAction = 'write' | 'ask' | 'mount' | 'link' | 'configure' | 'create' | 'workspace'
-function scopeOf(action: GrantAction, vars: Record<string, string>): RequestView['scope'] {
-  return {
-    session: t(`chat.ask.scope.${action}.session`, vars),
-    always: t(`chat.ask.scope.${action}.always`, vars),
-  }
+type GrantAction = 'write' | 'ask' | 'mount' | 'link' | 'configure' | 'create'
+function scopeOf(action: GrantAction, vars: Record<string, string>): string {
+  return t(`chat.ask.scope.${action}`, vars)
 }
 
-/** A card's view as all-removed rows: what leaves a deck. */
-function removedPatch(text: string): FilePatch {
-  const lines = splitLines(text)
-  return {
-    kind: 'delete',
-    hunks: lines.length
-      ? [
-          {
-            old_start: 1,
-            old_lines: lines.length,
-            new_start: 0,
-            new_lines: 0,
-            lines: lines.map((l) => `-${l}`),
-          },
-        ]
-      : [],
-  }
-}
-
-/** The (?) beside the answers is open: Escape is its to close, not a
- *  decline of the request. */
-const helpOpen = ref(false)
-
-/** The (?)'s rows: each answer and what it lets through for this request. */
-const scopeRows = computed(() => {
-  const s = view.value?.scope
-  if (!s) return []
-  return [
-    { label: t('chat.ask.once'), text: t('chat.ask.scopeOnce') },
-    { label: t('chat.ask.session'), text: s.session },
-    { label: t('chat.ask.always'), text: s.always },
-  ]
-})
+/** Duration rows in the (?) popover: shared across every request kind. */
+const scopeRows = computed(() => [
+  { label: t('chat.ask.once'), text: t('chat.ask.scopeOnce') },
+  { label: t('chat.ask.session'), text: t('chat.ask.scopeSession') },
+  { label: t('chat.ask.always'), text: t('chat.ask.scopeAlways') },
+])
 
 const view = computed<RequestView | null>(() => {
   const r = shown.value?.request
@@ -210,15 +183,16 @@ const view = computed<RequestView | null>(() => {
     case 'card_delete': {
       // Leaving this deck in a move is a delete as far as it goes, but the
       // card lives on at the other end.
+      const patch = r.patch ?? null
+      const hunks = patch?.hunks ?? null
       const to = r.moved_to ?? null
       const vars = { from: r.from, deck: r.deck }
       return {
         title: to ? t('chat.ask.moveOutTitle', vars) : t('chat.ask.deleteTitle', vars),
         where: to ? `${r.path} → ${to.path}` : r.path,
-        detail: null,
-        hint: null,
-        // Gone from this deck either way: all removed rows.
-        diff: { patch: removedPatch(r.content), args: null, path: r.path },
+        detail: hunks ? null : r.content,
+        hint: patch && !hunks ? t('chat.ask.wholeDeleteHint') : to ? null : t('chat.ask.deleteHint'),
+        diff: hunks?.length ? { patch, args: null, path: r.path } : undefined,
         scope: scopeOf('write', { from: r.from, deck: r.deck }),
       }
     }
@@ -245,14 +219,12 @@ const view = computed<RequestView | null>(() => {
         hint: null,
         before: r.before,
         after: r.after,
-        scope: scopeOf('workspace', { from: r.from, name: r.name }),
       }
     case 'workspace_delete':
       return {
         title: t('chat.ask.workspaceDeleteTitle', { from: r.from, name: r.name }),
         detail: r.before,
         hint: t('chat.ask.workspaceDeleteHint'),
-        scope: scopeOf('workspace', { from: r.from, name: r.name }),
       }
   }
 })
@@ -443,7 +415,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
                         <Icon name="help" :size="16" />
                       </button>
                     </template>
-                    <dl class="space-y-2 text-secondary">
+                    <p class="text-secondary text-ink">{{ view.scope }}</p>
+                    <dl class="mt-2 space-y-1.5 border-t border-line-soft pt-2 text-secondary">
                       <div v-for="row in scopeRows" :key="row.label">
                         <dt class="font-semibold text-ink">{{ row.label }}</dt>
                         <dd class="text-ink-2">{{ row.text }}</dd>

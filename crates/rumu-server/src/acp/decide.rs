@@ -67,12 +67,49 @@ async fn approval(cx: &ConnectionTo<Client>, session: &str, call: &str, request:
     let field = |key: &str| request.get(key).and_then(Value::as_str).unwrap_or_default();
     let title = match field("kind") {
         "deck_mount" => format!("Mount deck `{}` at `{}`", field("deck"), field("at")),
-        "card_write" => format!("Write card `{}` in deck `{}`", field("path"), field("deck")),
-        "card_delete" => format!(
-            "Delete card `{}` from deck `{}`",
-            field("path"),
-            field("deck")
-        ),
+        "card_write" => match request
+            .get("move_from")
+            .and_then(|v| v.get("path"))
+            .and_then(Value::as_str)
+        {
+            Some(src) => {
+                let same_deck = request
+                    .get("move_from")
+                    .and_then(|v| v.get("deck_id"))
+                    .and_then(Value::as_str)
+                    == Some(field("deck_id"));
+                if same_deck {
+                    format!(
+                        "Move card `{src}` to `{}` in deck `{}`",
+                        field("path"),
+                        field("deck")
+                    )
+                } else {
+                    format!(
+                        "Move card `{src}` into deck `{}` as `{}`",
+                        field("deck"),
+                        field("path")
+                    )
+                }
+            }
+            None => format!("Write card `{}` in deck `{}`", field("path"), field("deck")),
+        },
+        "card_delete" => match request
+            .get("moved_to")
+            .and_then(|v| v.get("path"))
+            .and_then(Value::as_str)
+        {
+            Some(dst) => format!(
+                "Move card `{}` out of deck `{}` to `{dst}`",
+                field("path"),
+                field("deck")
+            ),
+            None => format!(
+                "Delete card `{}` from deck `{}`",
+                field("path"),
+                field("deck")
+            ),
+        },
         "card_link" => format!("Link `{}` from deck `{}`", field("target"), field("to")),
         "ask" => format!("Hand a task to `{}`: {}", field("to"), field("task")),
         "deck_create" => format!("Create {} `{}`", field("deck_kind"), field("name")),

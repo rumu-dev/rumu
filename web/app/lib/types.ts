@@ -381,8 +381,9 @@ export interface WriteRequest {
 }
 
 /** Deleting a card of a deck that is not `from`'s own: `content` (its view)
- * at `path`. With `moved_to`, the card is not gone but leaving this deck in
- * a move (the other end is asked as a write). */
+ * at `path`, with `patch` showing the removed lines (null when omitted or
+ * hunks dropped past the size cap). With `moved_to`, the card is not gone
+ * but leaving this deck in a move (the other end is asked as a write). */
 export interface DeleteRequest {
   kind: 'card_delete'
   from: string
@@ -391,6 +392,7 @@ export interface DeleteRequest {
   deck_id: string
   path: string
   moved_to?: CardRef | null
+  patch?: FilePatch | null
   content: string
 }
 

@@ -493,6 +493,12 @@ impl WorkspacePlugin {
             && *from_deck != to_deck
             && let Some(source) = &source
         {
+            let src_view = card::view_of(source);
+            let diff = if !allowed(self.decks(), &state, &session, Action::Write, from_deck) {
+                Some(patch::delete(Some(src_view.clone())).await)
+            } else {
+                None
+            };
             let request = json!({
                 "kind": "card_delete",
                 "from": deck_name(self.decks(), &state.assistant),
@@ -501,7 +507,8 @@ impl WorkspacePlugin {
                 "deck_id": from_deck,
                 "path": src,
                 "moved_to": card_ref(&to_deck, public),
-                "content": card::view_of(source),
+                "patch": diff,
+                "content": src_view,
             });
             if !approve(self.decks(), cx, Action::Write, from_deck, request)
                 .await
@@ -589,6 +596,12 @@ impl WorkspacePlugin {
             .map(|(m, p)| (m.deck.id().to_owned(), p.to_owned()))
             .unwrap_or_default();
         let view = card::view_of(&existing);
+        let session = cx.session.to_string();
+        let diff = if !allowed(self.decks(), &state, &session, Action::Write, &deck) {
+            Some(patch::delete(Some(view.clone())).await)
+        } else {
+            None
+        };
         let request = json!({
             "kind": "card_delete",
             "from": deck_name(self.decks(), &state.assistant),
@@ -596,6 +609,7 @@ impl WorkspacePlugin {
             "deck": deck_name(self.decks(), &deck),
             "deck_id": deck,
             "path": public,
+            "patch": diff,
             "content": view,
         });
         if !approve(self.decks(), cx, Action::Write, &deck, request)
@@ -619,10 +633,14 @@ impl WorkspacePlugin {
             path,
             rev: "deleted".into(),
         });
+        let patch = match diff {
+            Some(p) => p,
+            None => patch::delete(Some(view)).await,
+        };
         Ok(ToolOutput::ok(format!(
             "deleted cards/{public}.md (`list {RUMU_WORKSPACE}:/cards/{public}@` lists its versions)"
         ))
-        .with_data(&patch::delete(Some(view)).await)
+        .with_data(&patch)
         .with_effect(seen))
     }
 
