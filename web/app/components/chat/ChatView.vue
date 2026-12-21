@@ -122,7 +122,7 @@ const scope = computed(() => {
                 :aria-label="scope.assistantName"
                 @click="openPage('assistants', scope.assistant)"
               >
-                <AssistantAvatar :id="scope.assistant" :cat="scope.cat" :size="30" />
+                <AssistantAvatar :id="scope.assistant" :cat="scope.cat" :size="24" />
               </button>
             </Transition>
             <Transition

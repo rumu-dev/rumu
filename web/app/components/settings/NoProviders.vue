@@ -19,7 +19,7 @@ function add(): void {
     class="flex flex-col items-center justify-center gap-3 text-center"
     :class="compact ? 'px-4 py-5' : 'flex-1 px-6 pb-10'"
   >
-    <RumuCat v-if="!compact" state="waiting" :size="56" class="opacity-90" />
+    <RumuCat v-if="!compact" state="waiting" :size="44" :pose="{ grey: 1 }" class="opacity-55" />
     <i18n-t keypath="settings.noProviders" tag="p" scope="global" class="text-secondary text-ink-3 italic">
       <template #link>
         <button

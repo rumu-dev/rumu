@@ -835,20 +835,6 @@
     }
   }
 
-  /* an assistant turn's head line: the cat (its drawing's side bearing
-   * trimmed so its body lines up with the text), "working…" beside it
-   * before the first token */
-  .tl-head {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    height: 36px;
-    margin-bottom: -4px;
-    /* never the scroll anchor: the earlier part of a turn opened mid-way
-     * loads in below it */
-    overflow-anchor: none;
-  }
-
   /* A live turn between visible steps: the dot on a line of its own. */
   .working-line {
     display: inline-flex;

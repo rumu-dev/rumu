@@ -62,6 +62,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowR
 import { t } from '../../i18n'
 import {
   compactBranch,
+  connected,
   editPrompt,
   landingAssistant,
   sendPrompt,
@@ -70,6 +71,9 @@ import {
   takeBackPrompt,
   useBranchView,
 } from '../../lib/store'
+import { openPage } from '../../lib/router'
+import { catOf } from '../../lib/assistantFace'
+import type { CatState } from '../../lib/cat'
 import type { PromptAttachment } from '../../lib/store'
 import type { Attachment, Content, Node as TreeNode } from '../../lib/types'
 import {
@@ -94,6 +98,7 @@ import {
   type Draft,
   type PendingAttachment,
 } from '../../lib/state/drafts'
+import RumuCat from '../brand/RumuCat.vue'
 import Icon from '../ui/Icon.vue'
 import DecisionPanel from './DecisionPanel.vue'
 import CommandMenu from './CommandMenu.vue'
@@ -668,6 +673,25 @@ const placeholder = computed(() => {
     : t('chat.composer.placeholder', { name })
 })
 
+/** The session's assistant's cat, shown in the footer while a session is open
+ *  (the landing page already has the hero avatar above the composer). */
+const sessionCat = computed(() =>
+  state.session && !view.side ? catOf(state.assistants, state.session.assistant) : undefined,
+)
+const catState = computed<CatState>(() => {
+  if (!connected.value) return 'offline'
+  if (isBusy.value) {
+    const d = view.delta.value
+    return d?.text || d?.calls.length ? 'working' : d?.reasoning ? 'thinking' : 'waiting'
+  }
+  return 'idle'
+})
+const catPose = computed(() => {
+  if (connected.value && !isBusy.value && view.owed.value) return { squint: 1, grey: 0.5 }
+  if (connected.value && !isBusy.value && writing.value) return { earL: 0.5, earR: 0.5, eyeY: -1.4 }
+  return undefined
+})
+
 const sendLabel = computed(() =>
   editTarget.value
     ? t('chat.user.resend')
@@ -856,6 +880,16 @@ const sendLabel = computed(() =>
           class="flex min-w-0 items-center gap-1.5 pt-0.5 pr-2 pb-2 pl-3"
           @click.self="textareaEl?.focus()"
         >
+          <button
+            v-if="sessionCat && state.session"
+            type="button"
+            class="-ml-1 flex size-7 flex-none items-center justify-center rounded-control transition-colors hover:bg-surface-2"
+            :title="recipient"
+            :aria-label="recipient"
+            @click="openPage('assistants', state.session.assistant)"
+          >
+            <RumuCat :state="catState" :pose="catPose" :cat="sessionCat" :size="22" />
+          </button>
           <ModelPicker />
           <ContextMeter />
           <span class="flex-1" @click.self="textareaEl?.focus()" />

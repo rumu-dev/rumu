@@ -113,7 +113,7 @@ const split = !!useSlots().list
             v-else
             class="col-start-1 row-start-1 flex flex-col items-center justify-center gap-3 px-6 text-center"
           >
-            <RumuCat :size="56" class="opacity-90" />
+            <RumuCat :size="44" :pose="{ grey: 1 }" class="opacity-55" />
             <p class="max-w-56 text-secondary text-ink-3">{{ pick }}</p>
           </div>
         </Transition>

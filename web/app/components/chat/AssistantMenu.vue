@@ -27,7 +27,7 @@ function manage(): void {
     :aria-pressed="a.id === current"
     @click="a.id === current ? emit('close') : emit('pick', a.id)"
   >
-    <AssistantAvatar :id="a.id" :cat="assistantCat(a)" :size="30" />
+    <AssistantAvatar :id="a.id" :cat="assistantCat(a)" :size="22" />
     <span
       class="min-w-0 truncate text-secondary"
       :class="a.id === current ? 'font-semibold text-ink' : 'text-ink-2'"

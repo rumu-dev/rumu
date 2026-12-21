@@ -1,13 +1,12 @@
 <script setup lang="ts">
 // One assistant group = the consecutive assistant steps of one turn. Plain
-// left-aligned text (no bubble) at the column's full width; the cat mascot
-// heads the turn on a line of its own. Between pieces of answer text, the
-// steps' reasoning and tool calls form one ActivityRun: open while it is the
-// turn's frontier, folded to a summary line once the model moves on, its
-// edits standing outside the fold. While the turn runs, its frontier
-// always carries the live dot: the trailing activity run (its running calls
-// included), the streaming text's caret, or — while it waits on the model —
-// a "working…" line of its own.
+// left-aligned text (no bubble) at the column's full width. Between pieces of
+// answer text, the steps' reasoning and tool calls form one ActivityRun: open
+// while it is the turn's frontier, folded to a summary line once the model
+// moves on, its edits standing outside the fold. While the turn runs, its
+// frontier always carries the live dot: the trailing activity run (its
+// running calls included), the streaming text's caret, or — while it waits on
+// the model — a "working…" line of its own.
 // One muted meta line at the bottom:
 // usage and the files the turn changed stay visible (hover usage for the
 // full request/turn breakdown);
@@ -18,15 +17,12 @@ import { t } from '../../i18n'
 import type { Node } from '../../lib/types'
 import type { TimelineGroup } from '../../lib/store'
 import { forkSession, regenerateFrom, state, useBranchView } from '../../lib/store'
-import { catOf } from '../../lib/assistantFace'
-import type { CatState } from '../../lib/cat'
 import { fileEditsOf } from '../../lib/toolrows'
 import { contentText, copyText } from '../../lib/util'
 import { toast } from '../../lib/state/ui'
 import { linkSide } from '../../lib/state/side'
 import { vEnter } from '../../lib/motion'
 import Icon from '../ui/Icon.vue'
-import RumuCat from '../brand/RumuCat.vue'
 import ActivityRun from './ActivityRun.vue'
 import ArtifactCard from './ArtifactCard.vue'
 import McpAppView from './McpAppView.vue'
@@ -51,19 +47,8 @@ function bodyOf(n: Node): AssistantBody {
   return n.body as AssistantBody
 }
 
-/** Before the first token there is no body yet: the cat plus "working…". */
+/** Before the first token there is no body yet: only the "working…" line. */
 const hasBody = computed(() => props.group.items.length > 0 || props.group.assistants.length > 0)
-
-/** The session's assistant's own cat. */
-const cat = computed(() => (state.session ? catOf(state.assistants, state.session.assistant) : undefined))
-
-/** Live: waiting on the model (nothing streamed yet), thinking (reasoning
- * streams) or working (answer text or a call's arguments stream). */
-const catState = computed<CatState>(() => {
-  if (!props.live) return 'idle'
-  const d = activeDelta.value
-  return d?.text || d?.calls.length ? 'working' : d?.reasoning ? 'thinking' : 'waiting'
-})
 
 /** The live turn has calls still waiting on their result (the trailing
  * run's running step). */
@@ -197,27 +182,18 @@ const bare = computed(() => !items.value.length && !props.group.assistants.lengt
 
 <template>
   <div class="group/agroup flex min-w-0 flex-col gap-2">
-    <!-- the turn's head: the mascot on its own line -->
-    <div class="tl-head">
-      <RumuCat :state="catState" :cat="cat" :size="38" class="-ml-[3px]" />
-      <span
-        v-if="retrying"
-        v-enter="'enter-fade'"
-        class="text-meta text-ink-3 tabular-nums"
-        :title="retrying.message"
-      >
-        {{
-          t('chat.assistant.retrying', {
-            attempt: retrying.attempt,
-            max: retrying.max,
-            seconds: retryLeft,
-          })
-        }}
-      </span>
-      <span v-else-if="idle && bare" v-enter="'enter-fade'" class="working-line">
-        <span class="dot-live size-1.5 rounded-full bg-brand" />{{ t('chat.assistant.working') }}
-      </span>
-    </div>
+    <span v-if="retrying" v-enter="'enter-fade'" class="working-line tabular-nums" :title="retrying.message">
+      <span class="dot-live size-1.5 rounded-full bg-brand" />{{
+        t('chat.assistant.retrying', {
+          attempt: retrying.attempt,
+          max: retrying.max,
+          seconds: retryLeft,
+        })
+      }}
+    </span>
+    <span v-else-if="idle && bare" v-enter="'enter-fade'" class="working-line">
+      <span class="dot-live size-1.5 rounded-full bg-brand" />{{ t('chat.assistant.working') }}
+    </span>
 
     <!-- keyed from the window start a turn opened at, if any: the rest of
          the turn loads above it -->
