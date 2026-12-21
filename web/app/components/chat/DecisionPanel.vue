@@ -191,7 +191,7 @@ const view = computed<RequestView | null>(() => {
         title: to ? t('chat.ask.moveOutTitle', vars) : t('chat.ask.deleteTitle', vars),
         where: to ? `${r.path} → ${to.path}` : r.path,
         detail: hunks ? null : r.content,
-        hint: patch && !hunks ? t('chat.ask.wholeDeleteHint') : to ? null : t('chat.ask.deleteHint'),
+        hint: patch && !hunks ? t('chat.ask.wholeHint') : to ? null : t('chat.ask.deleteHint'),
         diff: hunks?.length ? { patch, args: null, path: r.path } : undefined,
         scope: scopeOf('write', { from: r.from, deck: r.deck }),
       }
