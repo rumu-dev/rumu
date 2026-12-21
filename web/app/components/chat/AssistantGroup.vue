@@ -199,7 +199,7 @@ const bare = computed(() => !items.value.length && !props.group.assistants.lengt
   <div class="group/agroup flex min-w-0 flex-col gap-2">
     <!-- the turn's head: the mascot on its own line -->
     <div class="tl-head">
-      <RumuCat :state="catState" :cat="cat" :size="52" :paper="false" class="-ml-[6px]" />
+      <RumuCat :state="catState" :cat="cat" :size="38" class="-ml-[3px]" />
       <span
         v-if="retrying"
         v-enter="'enter-fade'"

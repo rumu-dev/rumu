@@ -308,7 +308,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
             :aria-label="folded ? t('chat.ask.unfold') : t('chat.ask.fold')"
             @click="folded = !folded"
           >
-            <RumuCat state="waiting" :cat="cat" :size="34" :paper="false" class="-my-1 flex-none" />
+            <RumuCat state="waiting" :cat="cat" :size="28" class="-my-1 flex-none" />
             <span class="min-w-0 flex-1 text-message font-semibold text-ink" :class="{ truncate: folded }">
               {{ view.title }}
             </span>

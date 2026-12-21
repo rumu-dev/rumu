@@ -757,7 +757,7 @@ const otherLocale = computed<Locale>(
       @click="page('assistants')"
     >
       <span class="flex size-5 flex-none items-center justify-center leading-0">
-        <RumuCat :size="18" :paper="false" />
+        <RumuCat :size="18" />
       </span>
       <span class="flex-1">{{ t('assistants.title') }}</span>
       <span class="text-micro text-ink-3 tabular-nums">{{ state.assistants.length }}</span>

@@ -62,11 +62,9 @@ export function assistantFace(id: string): Partial<CatPose> {
   return {
     earL: ears + lopsided,
     earR: ears - lopsided,
-    tilt: (rnd() - 0.5) * 16,
-    look: (rnd() - 0.5) * 1.2,
-    eyeY: (rnd() - 0.5) * 1.6,
-    mouthW: 3.4 + rnd() * 1.2,
-    mouthDepth: 1.8 + rnd() * 1.2,
+    tilt: (rnd() - 0.5) * 14,
+    look: (rnd() - 0.5) * 1.1,
+    eyeY: (rnd() - 0.5) * 1.8,
   }
 }
 

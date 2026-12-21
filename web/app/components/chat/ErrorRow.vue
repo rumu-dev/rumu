@@ -16,10 +16,10 @@ import RumuCat from '../brand/RumuCat.vue'
 
 defineProps<{ owed: OwedReply }>()
 
-/** The mascot's "x u x": eyes folded shut (the squint fold) and a greyed
- * mouth. Everything else stays at rest, so the head is the one every other
+/** The mascot's error face: eyes folded shut (the squint fold) and a greyed
+ * body. Everything else stays at rest, so the head is the one every other
  * turn shows — only the face carries the failure. */
-const sadPose = { squint: 1, mouthGrey: 0.5 }
+const sadPose = { squint: 1, grey: 0.5 }
 const cat = computed(() => (state.session ? catOf(state.assistants, state.session.assistant) : undefined))
 
 const view = useBranchView()
@@ -39,7 +39,7 @@ async function onRetry(): Promise<void> {
   <div class="flex min-w-0 flex-col gap-2">
     <!-- the turn's head, as on any assistant turn -->
     <div class="tl-head">
-      <RumuCat :pose="sadPose" :cat="cat" :size="52" :paper="false" class="-ml-[6px]" />
+      <RumuCat :pose="sadPose" :cat="cat" :size="38" class="-ml-[3px]" />
     </div>
 
     <div

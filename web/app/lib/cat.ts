@@ -1,6 +1,7 @@
-// Parametric mascot drawing. Each CatState is a preset CatPose; every path
-// keeps the same commands for any pose, so two poses blend by plain lerp and
-// the drawing morphs.
+// Parametric mascot drawing: one plump solid cat silhouette in the assistant's
+// tone with high-contrast eyes on it, so it reads on any background without a
+// container tile. Each CatState is a preset CatPose; every path keeps the same
+// commands for any pose, so two poses blend by plain lerp and the drawing morphs.
 
 export type CatState = 'idle' | 'waiting' | 'thinking' | 'working' | 'done' | 'blocked' | 'offline'
 
@@ -13,22 +14,18 @@ export interface CatPose {
   earSway: number
   /** -1…1: the face slides that way and the head turns a little after it. */
   look: number
-  /** Head lean in degrees, + to the right. The paws stay planted. */
+  /** Head lean in degrees, + to the right, about the lower cheek center. */
   tilt: number
-  /** 1 a round dot, 0 a short line. */
+  /** 1 a vertical pill, 0.45 a round dot, 0 a short horizontal line. */
   open: number
-  /** Bends the line: 1 a happy hump (the m again), -1 a sleepy ‿. */
+  /** Bends the closed eye: 1 a happy hump (^), -1 a sleepy ‿. */
   arc: number
-  /** 0…1: folds the line into a squeezed > <. */
+  /** 0…1: folds the eyes into a squeezed > <. */
   squint: number
   /** Nudges the eyes up (-) or down (+). */
   eyeY: number
-  /** The ω mouth: one u's width, how deep its bowl drops, how much higher its outer tips start. */
-  mouthW: number
-  mouthDepth: number
-  mouthLift: number
-  /** 0 coral, 1 grey. */
-  mouthGrey: number
+  /** 0 the cat's tone, 1 grey all over. */
+  grey: number
   /** 0…1: the hook's rubber stamp. */
   stamp: number
   /** The build, kept across states: -1 a narrow head, 1 a wide one; -1
@@ -47,10 +44,7 @@ const REST: CatPose = {
   arc: 0,
   squint: 0,
   eyeY: 0,
-  mouthW: 4,
-  mouthDepth: 2.4,
-  mouthLift: 0.8,
-  mouthGrey: 0,
+  grey: 0,
   stamp: 0,
   wide: 0,
   ears: 0,
@@ -58,32 +52,15 @@ const REST: CatPose = {
 
 export const POSES: Record<CatState, CatPose> = {
   idle: REST,
-  // - ω -; poseAt() rocks it gently side to side
-  waiting: { ...REST, earL: 0.5, earR: 0.5, open: 0, eyeY: -0.4 },
-  // wide-eyed and looking up; poseAt() has it gaze off to one side, then the other
-  thinking: {
-    ...REST,
-    earL: 1,
-    earR: 1,
-    eyeY: -2.4,
-    mouthW: 3.4,
-    mouthDepth: 1.8,
-    mouthLift: 0.9,
-  },
+  // - -; poseAt() rocks it gently side to side
+  waiting: { ...REST, earL: 0.45, earR: 0.45, open: 0, eyeY: -0.4 },
+  // eyes looking up; poseAt() has it gaze off to one side, then the other
+  thinking: { ...REST, earL: 0.9, earR: 0.9, eyeY: -3.2 },
   // eyes on the page, a touch low; poseAt() sets it reading along a line
-  working: { ...REST, earL: 0.6, earR: 0.6, eyeY: 0.5 },
-  done: { ...REST, earL: 0.3, earR: 0.3, open: 0, arc: 1, mouthW: 4.2, mouthDepth: 2.8 },
-  blocked: {
-    ...REST,
-    earL: -1,
-    earR: -1,
-    open: 0,
-    squint: 1,
-    mouthDepth: 1.2,
-    mouthLift: 0.2,
-    stamp: 1,
-  },
-  offline: { ...REST, earL: -0.25, earR: -0.25, open: 0, arc: -0.55, eyeY: 0.6, mouthGrey: 1 },
+  working: { ...REST, earL: 0.55, earR: 0.55, open: 0.85, eyeY: 1.0 },
+  done: { ...REST, earL: 0.3, earR: 0.3, open: 0, arc: 1 },
+  blocked: { ...REST, earL: -1, earR: -1, open: 0, squint: 1, stamp: 1 },
+  offline: { ...REST, earL: -0.3, earR: -0.3, open: 0, arc: -0.55, eyeY: 0.8, grey: 1 },
 }
 
 export function lerpPose(a: CatPose, b: CatPose, t: number): CatPose {
@@ -150,10 +127,10 @@ export function poseAt(state: CatState, t: number): CatPose {
     return {
       ...p,
       look: 0.65 * g,
-      tilt: 8 * g,
+      tilt: 7 * g,
       // the head cocks: the ear on the side it leans to drops
-      earL: p.earL + 1.2 * Math.min(g, 0),
-      earR: p.earR - 1.2 * Math.max(g, 0),
+      earL: p.earL + 1.1 * Math.min(g, 0),
+      earR: p.earR - 1.1 * Math.max(g, 0),
       earSway: sway(t, 2400, 0.3),
     }
   }
@@ -163,48 +140,46 @@ export function poseAt(state: CatState, t: number): CatPose {
     ...p,
     look: g,
     tilt: g * 3,
-    open: p.open - blink,
+    open: p.open * (1 - blink),
     earL: p.earL - 0.3 * g,
     earR: p.earR + 0.3 * g,
     earSway: sway(t, 900, 1),
   }
 }
 
-// ——— geometry (viewBox 10 14 80 64)
+// ——— geometry (viewBox 2 2 60 60; body spans about x 6.5…57.5, y 10…56)
 
 export type Pt = [number, number]
 type Seg = [Pt, Pt, Pt, Pt]
 
-const CX = 50
-const HALF = 22
-const YB = 55
-const Y_TOP = 35.6
-const BR = 4.5
-const RISE = 0.55
-const TIP = 0.32
-const CHIN = 5
+const CX = 32
+const HALF = 25.5
+const SIDE_Y = 40.0
+const BOT_Y = 56.0
+const Y_TOP = 16.8
+const RISE = 0.5
+const TIP = 0.34
 
-const EYE_Y = 47.5
-const EYE_DX = 10
-const MOUTH_Y = EYE_Y + 3.6
+const EYE_Y = 36.2
+const EYE_DX = 8.6
 
 /** How far a full glance moves the face, the ears and the crown. */
 const FACE_SHIFT = 3.2
-const EAR_SHIFT = 2.2
-const CROWN_SHIFT = 2.6
+const EAR_SHIFT = 2.0
+const CROWN_SHIFT = 2.2
 /** How far a full sway bends an ear tip sideways, how much of it the foot
  * takes, and how much the tip turns, so the ear swings from its base
  * instead of sliding. */
-const EAR_SWAY = 2.6
+const EAR_SWAY = 2.4
 const EAR_SWAY_ROOT = 0.3
 const EAR_SWAY_TILT = 8
-/** The head leans about a point between the paws. */
-const PIVOT: Pt = [CX, 56]
+/** The head leans about the lower cheek center. */
+const PIVOT: Pt = [CX, 42]
 
 // left ear, flattened / at rest / perked: tip, inner foot, splay (deg out from upright)
-const EAR_FLAT = { T: [31.4, 36.4], B: [41.0, 37.6], splay: 44 }
-const EAR_REST = { T: [33.8, 33.4], B: [42.6, 37.0], splay: 30 }
-const EAR_PERK = { T: [34.6, 31.4], B: [42.6, 37.0], splay: 22 }
+const EAR_FLAT = { T: [10.6, 15.0], B: [22.6, 17.6], splay: 46 }
+const EAR_REST = { T: [13.8, 11.0], B: [24.0, 17.0], splay: 31 }
+const EAR_PERK = { T: [14.5, 8.6], B: [24.2, 16.8], splay: 22 }
 
 const mix = (a: number, b: number, t: number): number => a + (b - a) * t
 const mixPt = (a: readonly number[], b: readonly number[], t: number): Pt => [
@@ -219,10 +194,10 @@ function ear(v: number): { T: Pt; B: Pt; splay: number } {
 
 /** How much a full `wide` adds to each half of the head, moves the ear
  * feet out and spreads the eyes; how much a full `ears` grows them. */
-const WIDE = 2.5
-const WIDE_EAR = 1.75
-const WIDE_EYES = 0.12
-const EAR_GROW = 0.3
+const WIDE = 2.4
+const WIDE_EAR = 1.4
+const WIDE_EYES = 0.11
+const EAR_GROW = 0.28
 
 const halfWidth = (p: CatPose): number => HALF + WIDE * p.wide
 /** How far apart a wider face spreads what is on it, 1 at rest. */
@@ -265,11 +240,10 @@ function split([a, b, c, d]: Seg): [Seg, Seg] {
   ]
 }
 
-/** One half of the line, drawn as the left half: from the paw up the side,
- * over the ear tip T to its inner foot B, then the head arcs over to the
- * crown C, where it runs flat. */
-function half(T: Pt, B: Pt, splay: number, C: Pt, hw: number): Seg[] {
-  const P: Pt = [CX - hw, YB]
+/** One half of the outline, drawn as the left half: from the cheek up the
+ * side, over the ear tip T to its inner foot B, then the head arcs over to
+ * the crown C, where it runs flat. */
+function half(P: Pt, T: Pt, B: Pt, splay: number, C: Pt): Seg[] {
   const sp = (splay * Math.PI) / 180
   const dT: Pt = [Math.cos(sp), -Math.sin(sp)]
   const slope = (2 * (B[1] - C[1])) / (C[0] - B[0])
@@ -278,7 +252,7 @@ function half(T: Pt, B: Pt, splay: number, C: Pt, hw: number): Seg[] {
   const outer = seg(P, [0, -1], RISE * dist(P, T), T, dT, TIP * dist(P, T) * 0.5)
   return [
     ...split(outer),
-    seg(T, dT, TIP * dist(T, B), B, dB, 0.4 * dist(T, B)),
+    seg(T, dT, TIP * dist(T, B), B, dB, 0.42 * dist(T, B)),
     [B, [B[0] + k, B[1] - slope * k], [C[0] - k, C[1]], C],
   ]
 }
@@ -288,10 +262,11 @@ const cmd = ([, c1, c2, b]: Seg): string =>
   `C${f(c1[0])} ${f(c1[1])} ${f(c2[0])} ${f(c2[1])} ${f(b[0])} ${f(b[1])}`
 const flip = (p: Pt): Pt => [2 * CX - p[0], p[1]]
 
-/** The head's segments, paw to paw. The right half is built mirrored (where
- * look, tilt and the ear sway flip sign), so a turn or a lean, which break
- * the symmetry, still keep every join smooth. */
+/** The head's segments, cheek to cheek. The right half is built mirrored
+ * (where look, tilt and the ear sway flip sign), so a turn or a lean, which
+ * break the symmetry, still keep every join smooth. */
 function head(p: CatPose): Seg[] {
+  const hw = halfWidth(p)
   const side = (v: number, look: number, tilt: number, sway: number): Seg[] => {
     const e = ear(v)
     // a wider head moves the ear in its foot; bigger ears grow from the foot
@@ -302,58 +277,71 @@ function head(p: CatPose): Seg[] {
      * the tip turns with it: the ear swings from its base instead of sliding. */
     const shift = (q: Pt, k: number): Pt => lean([q[0] + look * EAR_SHIFT + sway * EAR_SWAY * k, q[1]], tilt)
     const crown = lean([CX + look * CROWN_SHIFT, Y_TOP], tilt)
+    const P = lean([CX - hw, SIDE_Y], tilt)
     const splay = e.splay - tilt - sway * EAR_SWAY_TILT
-    return half(shift(T, 1), shift(B, EAR_SWAY_ROOT), splay, crown, halfWidth(p))
+    return half(P, shift(T, 1), shift(B, EAR_SWAY_ROOT), splay, crown)
   }
   const left = side(p.earL, p.look, p.tilt, p.earSway)
   const right = side(p.earR, -p.look, -p.tilt, -p.earSway)
   return [...left, ...right.reverse().map(([a, b, c, d]): Seg => [flip(d), flip(c), flip(b), flip(a)])]
 }
 
-/** The ink line: paw, head, paw. */
-export function lineD(p: CatPose): string {
-  const l = CX - halfWidth(p)
-  const r = CX + halfWidth(p)
+/** The cat's solid body: the head closed by a plump rounded bottom. */
+export function bodyD(p: CatPose): string {
+  const s = head(p)
+  const hw = halfWidth(p)
+  const L = lean([CX - hw, SIDE_Y], p.tilt)
+  const B = lean([CX, BOT_Y], p.tilt)
+  const cR1 = lean([CX + hw, BOT_Y - 2.6], p.tilt)
+  const cR2 = lean([CX + hw - 7.8, BOT_Y], p.tilt)
+  const cL1 = lean([CX - hw + 7.8, BOT_Y], p.tilt)
+  const cL2 = lean([CX - hw, BOT_Y - 2.6], p.tilt)
   return (
-    `M${f(l - 2 * BR)} ${f(YB)} A${BR} ${BR} 0 0 0 ${f(l)} ${f(YB)} ` +
-    head(p).map(cmd).join(' ') +
-    ` A${BR} ${BR} 0 0 0 ${f(r + 2 * BR)} ${f(YB)}`
+    `M${f(L[0])} ${f(L[1])} ${s.map(cmd).join(' ')} ` +
+    `C${f(cR1[0])} ${f(cR1[1])} ${f(cR2[0])} ${f(cR2[1])} ${f(B[0])} ${f(B[1])} ` +
+    `C${f(cL1[0])} ${f(cL1[1])} ${f(cL2[0])} ${f(cL2[1])} ${f(L[0])} ${f(L[1])} Z`
   )
 }
 
-/** The paper face inside the line (dark mode only): the head, closed by a soft chin. */
-export function faceD(p: CatPose): string {
-  const l = CX - halfWidth(p)
-  const r = CX + halfWidth(p)
-  const y = YB + CHIN
-  return (
-    `M${f(l)} ${f(YB)} ${head(p).map(cmd).join(' ')} ` +
-    `Q${f(r)} ${f(y)} ${f(CX)} ${f(y)} Q${f(l)} ${f(y)} ${f(l)} ${f(YB)} Z`
-  )
-}
-
-/** Eyes and mouth lean with the head; apply this to the group holding them. */
+/** Eyes and face items lean with the head; apply this to the group holding them. */
 export function featuresTransform(p: CatPose): string {
   return `rotate(${f(p.tilt)} ${PIVOT[0]} ${PIVOT[1]})`
 }
 
 const K = 0.5523 // cubic handle length for a quarter circle
-const EYE_W = 3.2 // half the line's length
+const EYE_W = 4.3 // half the closed line's length
+const PILL_H = 2.4 // half the vertical pill's straight segment
+const BLINK_MID = 0.45 // open value where a vertical pill passes through a round dot
 
-/** Both eyes as one path. Each eye is two cubics end → middle → end, so a
- * dot (zero length; the round caps draw it), a line, a hump and a > < are
- * all the same commands. */
+/** Both eyes as one path. Each eye is two cubics: open = vertical pill
+ * (round-capped vertical stroke), shrinking through a round dot at BLINK_MID
+ * into a horizontal line, a happy ^ hump, a sleepy ‿ or a > < squint without
+ * rotating diagonally mid-blink. */
 export function eyesD(p: CatPose): string {
   const y = EYE_Y + p.eyeY
   const x0 = CX + p.look * FACE_SHIFT
   const s = (pt: Pt): string => `${f(pt[0])} ${f(pt[1])}`
+  const pillT = Math.max(0, (p.open - BLINK_MID) / (1 - BLINK_MID))
+  const shutT = Math.max(0, (BLINK_MID - p.open) / BLINK_MID)
+
   return [-1, 1]
     .map((side) => {
       const x = x0 + side * eyeDx(p)
       const dir = -side // which way the > < points: toward the nose
-      const w = Math.max(EYE_W * (1 - p.open), 0.01)
-      const h = p.arc * w
-      // line / hump: ends at ±w, middle raised by h
+
+      const ph = PILL_H * pillT
+      const pill: Pt[] = [
+        [x, y - ph],
+        [x, y - (ph * 2) / 3],
+        [x, y - ph / 3],
+        [x, y],
+        [x, y + ph / 3],
+        [x, y + (ph * 2) / 3],
+        [x, y + ph],
+      ]
+
+      const w = Math.max(EYE_W * shutT, 0.01)
+      const h = p.arc * w * 1.15
       const L: Pt = [x - w, y + h / 2]
       const M: Pt = [x, y - h / 2]
       const R: Pt = [x + w, y + h / 2]
@@ -366,10 +354,13 @@ export function eyesD(p: CatPose): string {
         [x + w, y + h / 2 - K * h],
         R,
       ]
+
+      const base = pillT > 0 ? pill : round
+
       // > <: both ends pulled back from the nose, the middle pushed toward it
-      const A: Pt = [x - 3 * dir, y - 2.6]
-      const V: Pt = [x + 2 * dir, y]
-      const Z: Pt = [x - 3 * dir, y + 2.6]
+      const A: Pt = [x - 3.8 * dir, y - 3.6]
+      const V: Pt = [x + 2.8 * dir, y]
+      const Z: Pt = [x - 3.8 * dir, y + 3.6]
       const fold: Pt[] = [
         A,
         mixPt(A, V, 1 / 3),
@@ -381,40 +372,28 @@ export function eyesD(p: CatPose): string {
       ]
       // the right eye runs toward its nose side first, so its fold is mirrored
       const to = side < 0 ? fold : [...fold].reverse()
-      const q = round.map((pt, i) => mixPt(pt, to[i]!, p.squint))
+      const q = base.map((pt, i) => mixPt(pt, to[i]!, p.squint))
       return `M${s(q[0]!)} C${s(q[1]!)} ${s(q[2]!)} ${s(q[3]!)} C${s(q[4]!)} ${s(q[5]!)} ${s(q[6]!)}`
     })
     .join(' ')
 }
 
-/** Dot → line: the stroke thins as the eye closes, a little more when squeezed. */
+/** Pill → line: the stroke thins as the eye closes, a little more when squeezed. */
 export function eyeWidth(p: CatPose): number {
-  return mix(mix(2.8, 5.8, p.open), 2.6, p.squint)
+  const shutT = Math.max(0, (BLINK_MID - p.open) / BLINK_MID)
+  return mix(mix(6.0, 4.0, shutT), 3.8, p.squint)
 }
 
-/** The ω mouth: two little u's side by side. */
-export function mouthD(p: CatPose): string {
-  const cx = CX + p.look * FACE_SHIFT
-  const lx = cx - p.mouthW
-  const rx = cx + p.mouthW
-  const ty = MOUTH_Y - p.mouthLift
-  const k = (p.mouthDepth * 4) / 3 // handle drop that makes the bowl reach `depth`
-  return (
-    `M${f(lx)} ${f(ty)} C${f(lx)} ${f(ty + k)} ${f(cx)} ${f(MOUTH_Y + k)} ${f(cx)} ${f(MOUTH_Y)} ` +
-    `C${f(cx)} ${f(MOUTH_Y + k)} ${f(rx)} ${f(ty + k)} ${f(rx)} ${f(ty)}`
-  )
-}
-
-/** Where things sit on the cat, for what it wears (lib/catItems). The line's
- * points already lean with the head; the face's do not (they go in the
- * features group). */
+/** Where things sit on the cat, for what it wears (lib/catItems). The
+ * outline's points already lean with the head; the face's do not (they go in
+ * the features group). */
 export interface CatAnchors {
   crown: Pt
   earTipL: Pt
   earTipR: Pt
   earFootL: Pt
   earFootR: Pt
-  /** On each side of the head, a little above the paws. */
+  /** On each side of the head, around cheek/temple height. */
   sideL: Pt
   sideR: Pt
   /** The face's middle after the glance. */
@@ -422,11 +401,8 @@ export interface CatAnchors {
   /** The eye line, at rest and as the eyes are now. */
   eyeY: number
   eyeYNow: number
-  mouthY: number
-  /** Where the line ends above each paw. */
-  pawL: number
-  pawR: number
-  pawY: number
+  /** Lowest point of the chin, leaning with the head. */
+  chinBottom: Pt
 }
 
 function at([a, b, c, d]: Seg, t: number): Pt {
@@ -439,7 +415,7 @@ function at([a, b, c, d]: Seg, t: number): Pt {
 }
 
 export function anchors(p: CatPose): CatAnchors {
-  // left: paw → mid, mid → tip, tip → foot, foot → crown; the right mirrors it
+  // left: cheek → mid, mid → tip, tip → foot, foot → crown; the right mirrors it
   const s = head(p)
   return {
     crown: s[3]![3],
@@ -447,14 +423,11 @@ export function anchors(p: CatPose): CatAnchors {
     earFootL: s[2]![3],
     earFootR: s[4]![3],
     earTipR: s[5]![3],
-    sideL: at(s[0]!, 0.75),
-    sideR: at(s[7]!, 0.25),
+    sideL: at(s[0]!, 0.15),
+    sideR: at(s[7]!, 0.85),
     faceX: CX + p.look * FACE_SHIFT,
     eyeY: EYE_Y,
     eyeYNow: EYE_Y + p.eyeY,
-    mouthY: MOUTH_Y,
-    pawL: CX - halfWidth(p),
-    pawR: CX + halfWidth(p),
-    pawY: YB,
+    chinBottom: lean([CX, BOT_Y], p.tilt),
   }
 }

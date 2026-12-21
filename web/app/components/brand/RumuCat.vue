@@ -6,18 +6,17 @@ export type { CatPose, CatState } from '../../lib/cat'
 // The mascot, driven parametrically (lib/cat.ts): each state is a pose, and a
 // state change morphs from whatever is on screen to the new pose. Waiting,
 // thinking and working are the loops (see poseAt), and they stop when the
-// turn does. `cat` gives it a build and things to wear (lib/catItems).
+// turn does. `cat` gives it a build and things to wear (lib/catItems); small
+// avatars drop accessories so the silhouette stays crisp.
 import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
 import { catBuild } from '../../lib/assistantFace'
 import {
+  bodyD,
   eyesD,
   eyeWidth,
-  faceD,
   featuresTransform,
   isAnimated,
   lerpPose,
-  lineD,
-  mouthD,
   poseAt,
   type CatPose,
   type CatState,
@@ -32,19 +31,22 @@ const props = withDefaults(
     state?: CatState
     /** Overrides on top of the state's pose, e.g. `{ look: 1 }`. Changes morph too. */
     pose?: Partial<CatPose>
-    /** Width in px; the drawing is 5:4. */
+    /** Width and height in px (square viewBox). */
     size?: number
-    /** The paper face is for large sizes; line-only below ~64px. */
-    paper?: boolean
     /** Its build and what it wears; changes morph too. */
     cat?: DeckCat
   }>(),
-  { state: 'idle', size: 96, paper: true },
+  { state: 'idle', size: 96 },
 )
 
 /** The morph between poses; inside the 200–450 ms band, eased like ease-soft. */
 const MORPH = 380
 const easeSoft = (t: number): number => 1 - (1 - t) ** 4
+
+/** Small avatars (hero 32px, menus 30px, sidebar 18px, tabs 14px) stay pure
+ * silhouette + eyes; larger sizes (timeline 40px, cards 52px, editor 80px)
+ * carry the assistant's accessories. */
+const ITEM_MIN_SIZE = 36
 
 const target = (t: number): CatPose => ({
   ...poseAt(props.state, t),
@@ -114,8 +116,18 @@ watch(
 )
 watch([() => props.pose, () => props.cat?.wide, () => props.cat?.ears], () => morph(false), { deep: true })
 
+const tone = computed(() => toneColor((props.cat?.tone ?? 'brand') as ProjectTone))
 const items = computed(() =>
-  drawItems(shown.value, props.cat?.items ?? [], toneColor((props.cat?.tone ?? 'brand') as ProjectTone)),
+  props.size >= ITEM_MIN_SIZE
+    ? drawItems(shown.value, props.cat?.items ?? [], tone.value)
+    : { face: [] as CatPrim[], head: [] as CatPrim[] },
+)
+
+/** The body: the tone, capped in lightness where dark-theme tones get too pale
+ * for the bright eyes to pop, and greyed as `grey` asks. */
+const fill = computed(
+  () =>
+    `color-mix(in oklab, var(--ink-3) ${(shown.value.grey * 100).toFixed(1)}%, oklch(from ${tone.value} min(l, 0.66) c h))`,
 )
 
 let mq: MediaQueryList | null = null
@@ -153,71 +165,39 @@ const prim = (s: CatPrim) => ({
 </script>
 
 <template>
-  <svg
-    :width="size"
-    :height="size * 0.8"
-    viewBox="10 14 80 64"
-    aria-hidden="true"
-    class="block overflow-visible"
-  >
-    <path v-for="(s, i) in items.body" :key="`b${i}`" v-bind="prim(s)" />
-    <path v-if="paper" class="cat-face" :d="faceD(shown)" fill="var(--surface)" />
-
-    <path v-bind="ROUND" :d="lineD(shown)" stroke="var(--ink)" stroke-width="5.5" />
+  <svg :width="size" :height="size" viewBox="2 2 60 60" aria-hidden="true" class="block overflow-visible">
+    <path :d="bodyD(shown)" :fill="fill" />
 
     <g :transform="featuresTransform(shown)">
-      <path v-bind="ROUND" :d="eyesD(shown)" stroke="var(--ink)" :stroke-width="eyeWidth(shown)" />
+      <path v-bind="ROUND" :d="eyesD(shown)" stroke="var(--cat-eye)" :stroke-width="eyeWidth(shown)" />
       <path v-for="(s, i) in items.face" :key="`f${i}`" v-bind="prim(s)" />
-      <path
-        v-bind="ROUND"
-        :d="mouthD(shown)"
-        :style="{
-          stroke: `color-mix(in oklab, var(--ink-3) ${(shown.mouthGrey * 100).toFixed(1)}%, var(--brand))`,
-        }"
-        stroke-width="2.5"
-      />
     </g>
 
     <path v-for="(s, i) in items.head" :key="`h${i}`" v-bind="prim(s)" />
 
-    <!-- the stamp lands: it shrinks onto the paper as it inks in -->
+    <!-- the stamp lands: it shrinks onto the cat as it inks in -->
     <g
       v-if="shown.stamp > 0.01"
-      :transform="`rotate(-14 76 62) translate(76 62) scale(${1.3 - 0.3 * shown.stamp}) translate(-76 -62)`"
-      :opacity="0.85 * shown.stamp"
+      :transform="`rotate(-14 50 48) translate(50 48) scale(${1.3 - 0.3 * shown.stamp}) translate(-50 -48)`"
+      :opacity="0.9 * shown.stamp"
     >
       <rect
-        x="65"
-        y="55.5"
-        width="22"
-        height="13"
-        rx="3"
+        x="41"
+        y="42"
+        width="18"
+        height="11"
+        rx="2.5"
         fill="none"
         stroke="var(--danger)"
-        stroke-width="2.4"
+        stroke-width="2.2"
       />
-      <path d="M70 62 H82" stroke="var(--danger)" stroke-width="2.4" stroke-linecap="round" />
+      <path d="M45 47.5 H55" stroke="var(--danger)" stroke-width="2.2" stroke-linecap="round" />
     </g>
   </svg>
 </template>
 
 <style scoped>
-/* The paper face only shows in dark mode; on cream the line alone is enough. */
-.cat-face {
-  display: none;
-}
-
 .cat-blush {
-  opacity: 0.32;
-}
-
-html[data-theme='dark'] .cat-blush {
-  fill: color-mix(in oklab, var(--brand) 55%, white);
-  opacity: 0.4;
-}
-
-html[data-theme='dark'] .cat-face {
-  display: inline;
-  filter: drop-shadow(0 2px 3px rgb(0 0 0 / 40%));
+  opacity: 0.34;
 }
 </style>

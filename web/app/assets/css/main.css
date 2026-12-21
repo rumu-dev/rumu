@@ -64,6 +64,9 @@
   --agent-soft: #ddf1f1;
   /* amber: a live thing gone quiet (a call silent too long) */
   --warn: #a8670f;
+  /* the mascot's eyes: bright on its solid body in either theme */
+  --cat-eye: #ffffff;
+  --cat-ink: #2b2622;
 
   /* the desk: paper grain + a faint warm light from the top-left corner */
   --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .35 0 0 0 0 .24 0 0 0 0 .14 0 0 0 .07 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
@@ -116,6 +119,7 @@
   --agent: #5cc8ce;
   --agent-soft: #173031;
   --warn: #e2a64b;
+  --cat-eye: #fbf7f1;
 
   --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 .92 0 0 0 0 .82 0 0 0 .045 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
   --lamp: color-mix(in srgb, var(--brand) 6%, transparent);
@@ -832,13 +836,13 @@
   }
 
   /* an assistant turn's head line: the cat (its drawing's side bearing
-   * trimmed so its paws line up with the text), "working…" beside it
+   * trimmed so its body lines up with the text), "working…" beside it
    * before the first token */
   .tl-head {
     display: flex;
     align-items: center;
     gap: 6px;
-    height: 44px;
+    height: 36px;
     margin-bottom: -4px;
     /* never the scroll anchor: the earlier part of a turn opened mid-way
      * loads in below it */

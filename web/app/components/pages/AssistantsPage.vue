@@ -40,7 +40,7 @@ watch(connected, (up) => up && void refreshAssistants(), { immediate: true })
 <template>
   <PageSheet :title="t('assistants.title')" :count="inSheet ? undefined : assistants.length">
     <template #icon>
-      <RumuCat :size="18" :paper="false" class="flex-none" />
+      <RumuCat :size="18" class="flex-none" />
     </template>
     <template #title>
       <template v-if="inSheet">
