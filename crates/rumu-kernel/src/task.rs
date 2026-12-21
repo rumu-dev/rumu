@@ -55,10 +55,6 @@ pub(crate) struct TaskEntry {
     /// ([`crate::Kernel::move_head`] with `stop`): no completion note at all,
     /// since the line it would land on never made the call.
     pub silent: bool,
-    /// A subscription or service that may never end (`Cx::set_resident`):
-    /// it keeps no branch from being idle, no sub-agent waits for it, and
-    /// its silence is nobody's concern.
-    pub resident: bool,
     /// When its output last grew (or it started), and whether the silence
     /// since then was reported.
     pub heard: Instant,
@@ -71,7 +67,7 @@ impl TaskEntry {
     /// is posted, since that note wakes the branch.
     pub(crate) fn holds(&self) -> bool {
         let running = self.info.status.is_running();
-        (running && !self.resident) || (!running && !self.post_done)
+        (running && !self.info.resident) || (!running && !self.post_done)
     }
 }
 
@@ -380,7 +376,7 @@ impl Kernel {
                 let mut inner = self.inner.lock().unwrap();
                 let silence = inner.task_silence;
                 match inner.tasks.get_mut(id) {
-                    Some(entry) if !entry.resident && entry.info.status.is_running() => {
+                    Some(entry) if !entry.info.resident && entry.info.status.is_running() => {
                         let due = entry.heard + silence;
                         if entry.reminded {
                             // Rechecked a silence later; new output re-arms it.
@@ -441,7 +437,7 @@ impl Kernel {
         if !self.owns_task(branch, &info.branch) {
             return Err(Error::TaskNotOwned { id: id.clone() });
         }
-        {
+        let updated = {
             let mut inner = self.inner.lock().unwrap();
             let Some(entry) = inner.tasks.get_mut(id) else {
                 return Err(Error::TaskNotFound { id: id.clone() });
@@ -449,11 +445,21 @@ impl Kernel {
             if !entry.info.status.is_running() {
                 return Err(Error::TaskEnded { id: id.clone() });
             }
-            if entry.resident && !resident {
+            let changed = entry.info.resident != resident;
+            if entry.info.resident && !resident {
                 entry.heard = Instant::now();
                 entry.reminded = false;
             }
-            entry.resident = resident;
+            entry.info.resident = resident;
+            changed.then(|| entry.info.clone())
+        };
+        if let Some(info) = updated {
+            self.save_task(&info);
+            self.push(
+                "task.progress",
+                json!({ "id": id, "branch": info.branch, "resident": resident }),
+            );
+            self.refresh_status(&info.session, false);
         }
         self.signal_tasks();
         Ok(())
@@ -712,6 +718,7 @@ impl Kernel {
                 ended_at: None,
                 truncated: false,
                 is_error: false,
+                resident: false,
                 result: None,
                 data: None,
             };
@@ -727,7 +734,6 @@ impl Kernel {
                     quiet: false,
                     cancelled_by: None,
                     silent: false,
-                    resident: false,
                     heard: Instant::now(),
                     reminded: false,
                 },
@@ -940,7 +946,6 @@ impl Kernel {
             quiet: false,
             cancelled_by: None,
             silent: false,
-            resident: false,
             heard: Instant::now(),
             reminded: false,
         });
@@ -1015,7 +1020,7 @@ impl Kernel {
             .unwrap()
             .tasks
             .values()
-            .any(|e| &e.info.branch == branch && e.info.status.is_running() && !e.resident)
+            .any(|e| &e.info.branch == branch && e.info.status.is_running() && !e.info.resident)
     }
 
     /// Wait until every task owned by `branch` that [holds](TaskEntry::holds)
@@ -1229,7 +1234,7 @@ fn silence_text(entry: &TaskEntry, silence: Duration) -> String {
     let mut text = format!(
         "task {id} ({}) has printed nothing for {quiet} and is still running. If it hangs, \
          `invoke` `task.kill` on {RUMU_WORKSPACE}:/tasks/{id}; if it is a service meant to \
-         run on, `task.detach` it.",
+         run on, `invoke` `task.update` with `resident: true`.",
         entry.info.what()
     );
     let lines: Vec<&str> = entry.output.lines().collect();

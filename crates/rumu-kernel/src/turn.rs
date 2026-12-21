@@ -1361,11 +1361,14 @@ impl Kernel {
                 if owns_tasks {
                     self.wait_branch_tasks(&child.id, &token).await?;
                 }
+                if token.is_cancelled() {
+                    return Ok(outcome);
+                }
                 let pending_wake = {
                     let inner = self.inner.lock().unwrap();
                     inner.wake_pending.get(&child.id).is_some_and(|p| p.active)
                 };
-                if !owns_tasks && !pending_wake {
+                if !pending_wake {
                     return Ok(outcome);
                 }
             }
@@ -1390,12 +1393,13 @@ impl Kernel {
         // Safe point at the end of the loop; also releases the loop guard and
         // re-arms a wake that arrived as the loop ended.
         self.end_loop(&child.id).await;
-        // A finished sub-agent waited for its tasks above. One stopped by
-        // itself is stopped as the main line is: its tasks run on, and their
-        // notes wake it again, its replies reaching the parent as notes. One
-        // cancelled with its parent (the task killed, the parent's turn
-        // stopped) takes them down with it.
-        if parent_token.is_cancelled() {
+        // A finished sub-agent waited for its ordinary tasks above; drop any
+        // resident tasks it left behind so services it started do not leak.
+        // One stopped by itself (not its parent) is stopped as the main line
+        // is: its tasks run on, and their notes wake it again, its replies
+        // reaching the parent as notes. One cancelled with its parent (the
+        // task killed, the parent's turn stopped) takes them down with it.
+        if !token.is_cancelled() || parent_token.is_cancelled() {
             self.abort_tasks(&child.id, true, CancelSource::SubAgent);
         }
 

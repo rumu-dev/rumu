@@ -147,6 +147,10 @@ pub struct TaskInfo {
     /// The final result is an error (or the task failed / was cancelled).
     #[serde(default)]
     pub is_error: bool,
+    /// A resident task (service, tunnel, or watch): keeps no branch busy and
+    /// does not trigger silence reminders.
+    #[serde(default)]
+    pub resident: bool,
     /// The final result, once the task ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<Content>,

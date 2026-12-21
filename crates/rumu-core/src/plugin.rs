@@ -857,10 +857,10 @@ impl Cx {
 
     /// Set whether the running background task `id` (this branch's or one
     /// of its sub-agents') is resident: a subscription or a service that may
-    /// never end (`bash`'s `watch`, `task.detach`). A resident task does
-    /// not keep its branch from being idle, a sub-agent does not wait for it,
-    /// and the kernel does not remind anyone of its silence; `false`
-    /// (`task.attach`) makes it an ordinary task again.
+    /// never end (`bash`'s `resident` / `watch`, `task.update`). A resident
+    /// task does not keep its branch from being idle, a sub-agent does not
+    /// wait for it, and the kernel does not remind anyone of its silence;
+    /// `false` makes it an ordinary task again.
     pub fn set_resident(&self, id: &TaskId, resident: bool) -> Result<()> {
         self.runtime.set_resident(&self.branch, id, resident)
     }

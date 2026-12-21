@@ -453,8 +453,13 @@ impl Runtime for FakeRuntime {
         Ok(info.clone())
     }
 
-    /// Accepted for any task (resident state is the kernel's).
-    fn set_resident(&self, _branch: &BranchId, _id: &TaskId, _resident: bool) -> Result<()> {
+    /// Updates `resident` on the recorded task if present (accepted even when
+    /// the test didn't seed `tasks`).
+    fn set_resident(&self, _branch: &BranchId, id: &TaskId, resident: bool) -> Result<()> {
+        let mut tasks = self.tasks.lock().unwrap();
+        if let Some((info, _)) = tasks.iter_mut().find(|(t, _)| &t.id == id) {
+            info.resident = resident;
+        }
         Ok(())
     }
 

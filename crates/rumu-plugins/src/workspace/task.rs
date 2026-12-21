@@ -17,12 +17,40 @@ use rumu_core::{
     BranchId, Cx, OUTPUT_LIMIT, RUMU_WORKSPACE, TaskId, TaskInfo, TaskKind, Timestamp, ToolError,
     ToolOutput, now,
 };
+use schemars::JsonSchema;
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::time::iso_local;
 use super::tools::slice_lines;
 use super::vfs::{ActionSpec, Approval, At, NoArgs, Node, Out};
 use super::watch::WatchArgs;
+
+/// Arguments of `task.update`: change a running task's `resident` flag and/or
+/// a running `bash` task's `watch` settings. Omitted fields stay as they are;
+/// `watch: null` stops watching without killing the command.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct TaskUpdateArgs {
+    /// whether the task is resident (keeps no branch waiting and sends no
+    /// silence reminders)
+    resident: Option<bool>,
+    /// start or replace watching on a running bash task (`{}` for every line),
+    /// or `null` to stop watching
+    #[serde(default, deserialize_with = "deserialize_patch")]
+    #[schemars(with = "Option<WatchArgs>")]
+    watch: Option<Option<WatchArgs>>,
+}
+
+/// Distinguish an omitted field (`None`) from an explicit `null`
+/// (`Some(None)`) or value (`Some(Some(v))`).
+fn deserialize_patch<'de, D, T>(de: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    Ok(Some(Option::<T>::deserialize(de)?))
+}
 
 /// The `@rumu` result prefix.
 const WS: &str = RUMU_WORKSPACE;
@@ -251,28 +279,10 @@ impl Node for Task {
                 approval: Approval::Never,
             },
             ActionSpec {
-                name: "task.detach",
-                about: "stop waiting for it: a service left running no longer keeps the \
-                        session waiting or reminds you of its silence",
-                args: rumu_core::tool_schema::<NoArgs>,
-                approval: Approval::Never,
-            },
-            ActionSpec {
-                name: "task.attach",
-                about: "wait for it again, as for any task (a `watch` whose result you need)",
-                args: rumu_core::tool_schema::<NoArgs>,
-                approval: Approval::Never,
-            },
-            ActionSpec {
-                name: "task.watch",
-                about: "start or change a watch on a running bash task without restarting it",
-                args: rumu_core::tool_schema::<WatchArgs>,
-                approval: Approval::Never,
-            },
-            ActionSpec {
-                name: "task.unwatch",
-                about: "stop watching a running bash task without killing it",
-                args: rumu_core::tool_schema::<NoArgs>,
+                name: "task.update",
+                about: "change `resident` and/or `watch` on a running task without restarting it \
+                        (`watch: null` stops watching)",
+                args: rumu_core::tool_schema::<TaskUpdateArgs>,
                 approval: Approval::Never,
             },
         ]
@@ -280,34 +290,40 @@ impl Node for Task {
 
     /// The kernel acts on it if this branch or one of its sub-agents owns
     /// it: `task.kill` cancels it (the same cancellation as the web's
-    /// `task.kill`); `task.detach` / `task.attach` set whether it is
-    /// resident; `task.watch` / `task.unwatch` control watching on a running
-    /// bash task without stopping it.
+    /// `task.kill`); `task.update` changes `resident` and/or `watch` on a
+    /// running task without stopping it.
     async fn invoke(&self, at: &At<'_>, spec: &ActionSpec, args: Value) -> Out {
         let id = TaskId::from(at.param("id"));
         let failed = |e: rumu_core::Error| ToolError::model(e.to_string());
-        if spec.name == "task.watch" {
-            let (info, _) = task_of(at)?;
-            let args: WatchArgs = spec.parse(args)?;
-            return Ok(at.p.task_watch(at.cx, &info, args)?.into());
-        }
-        let NoArgs {} = spec.parse(args)?;
-        if spec.name == "task.unwatch" {
-            let (info, _) = task_of(at)?;
-            return Ok(at.p.task_unwatch(at.cx, &info)?.into());
-        }
         if spec.name == "task.kill" {
+            let NoArgs {} = spec.parse(args)?;
             let info = at.cx.kill_task(&id).await.map_err(failed)?;
             return Ok(format!("task {id}: {}", info.status.label()).into());
         }
-        let detach = spec.name == "task.detach";
-        at.cx.set_resident(&id, detach).map_err(failed)?;
-        Ok(if detach {
-            format!("task {id} detached: it runs on without keeping the session waiting")
-        } else {
-            format!("task {id} attached: the session waits for it")
+        let args: TaskUpdateArgs = spec.parse(args)?;
+        if args.resident.is_none() && args.watch.is_none() {
+            return Err(ToolError::model(
+                "`task.update` needs at least one of `resident` or `watch`",
+            ));
         }
-        .into())
+        let (info, _) = task_of(at)?;
+        let prepared = match args.watch {
+            Some(patch) => Some(at.p.prepare_watch_update(at.cx, &info, patch)?),
+            None => None,
+        };
+        let mut parts = Vec::new();
+        if let Some(resident) = args.resident {
+            at.cx.set_resident(&id, resident).map_err(failed)?;
+            parts.push(if resident {
+                "resident = true (runs on without keeping the session waiting)".to_owned()
+            } else {
+                "resident = false (the session waits for it)".to_owned()
+            });
+        }
+        if let Some(prepared) = prepared {
+            parts.push(prepared.apply());
+        }
+        Ok(format!("task {id}: {}", parts.join("; ")).into())
     }
 }
 
@@ -358,6 +374,9 @@ fn header(info: &TaskInfo, now: Timestamp, watch: Option<String>) -> String {
         rumu_core::branch_address(&info.session, &info.branch),
         info.call_id
     ));
+    if info.resident {
+        lines.push("resident: true".to_owned());
+    }
     if let Some(watch) = watch {
         lines.push(format!("watch: {watch}"));
     }

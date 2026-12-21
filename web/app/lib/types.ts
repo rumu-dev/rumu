@@ -491,6 +491,8 @@ export interface TaskProgressPush {
   data?: Tagged
   /** Sent once when a background agent's child branch is created. */
   kind?: TaskKind
+  /** Sent when a running task's resident flag changes. */
+  resident?: boolean
 }
 
 export interface TurnPush {

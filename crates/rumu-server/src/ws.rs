@@ -652,7 +652,10 @@ impl Feed {
             if held.is_none_or(|&held| end <= held) {
                 params.remove("append");
                 params.remove("end");
-                if !params.contains_key("data") && !params.contains_key("kind") {
+                if !params.contains_key("data")
+                    && !params.contains_key("kind")
+                    && !params.contains_key("resident")
+                {
                     return Vec::new();
                 }
             }

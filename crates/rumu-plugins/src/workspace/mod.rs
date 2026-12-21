@@ -90,7 +90,7 @@ pub struct WorkspacePlugin {
     /// When a watch posts its pending output.
     watch_timing: watch::WatchTiming,
     /// Running `bash` calls, keyed by `(session, branch, call_id)` so
-    /// `task.watch` / `task.unwatch` can adjust or detach watching live.
+    /// `task.update` can adjust or stop watching live.
     watches: Mutex<HashMap<watch::WatchKey, std::sync::Arc<watch::Watch>>>,
     /// `(starter, started)` session pairs `session.create` made since boot:
     /// the starter may wait on the started one even when it cannot see it.

@@ -303,7 +303,7 @@ impl Plugin for TestPlugin {
                 });
             }
             "resident" => {
-                // `task.detach` / `task.attach` as the workspace plugin runs them.
+                // `task.update { resident }` as the workspace plugin runs it.
                 let id = rumu_core::TaskId::from(args["id"].as_str().unwrap_or_default());
                 let on = args["on"].as_bool().unwrap_or(true);
                 return Ok(match cx.set_resident(&id, on) {
@@ -4845,7 +4845,8 @@ async fn background_tool_returns_task_id_and_completion_wakes_idle_branch() {
 }
 
 /// A running background task keeps its branch from being idle; a resident
-/// one (`watch`, `task.detach`) does not, until `task.attach`.
+/// one (`resident: true`, `watch`, `task.update`) does not, until
+/// `resident: false`.
 #[tokio::test]
 async fn background_tasks_keep_the_branch_busy_unless_resident() {
     let plugin = Arc::new(background_plugin(
@@ -4890,21 +4891,44 @@ async fn background_tasks_keep_the_branch_busy_unless_resident() {
         kernel.is_idle(&branch).unwrap_or(false)
     })
     .await;
-    assert!(kernel.tasks(&session).unwrap()[0].status.is_running());
+    let serve_task = &kernel.tasks(&session).unwrap()[0];
+    assert!(serve_task.status.is_running());
+    assert!(serve_task.resident);
 
     run_turn(&kernel, &branch, "work").await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!kernel.is_idle(&branch).unwrap());
+    let work_id = kernel
+        .tasks(&session)
+        .unwrap()
+        .into_iter()
+        .find(|t| t.call_id == "c2")
+        .unwrap()
+        .id;
+    assert!(!kernel.task(&work_id).unwrap().unwrap().0.resident);
 
-    // `task.detach` frees the branch; `task.attach` holds it again.
-    run_turn(&kernel, &branch, "detach").await;
+    // `task.update { resident: true }` frees the branch and pushes `resident: true`;
+    // `resident: false` holds it again.
+    let mut rx = kernel.tap_pushes();
+    let (_, seen) = turn_collect(&kernel, &branch, &mut rx, "detach").await;
     wait_until(Duration::from_secs(5), || {
         kernel.is_idle(&branch).unwrap_or(false)
     })
     .await;
+    assert!(kernel.task(&work_id).unwrap().unwrap().0.resident);
+    assert!(
+        seen.iter().any(|v| {
+            v["method"] == "task.progress"
+                && v["params"]["id"] == work_id.0
+                && v["params"]["resident"] == true
+        }),
+        "expected resident: true push in {seen:?}"
+    );
+
     run_turn(&kernel, &branch, "attach").await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!kernel.is_idle(&branch).unwrap());
+    assert!(!kernel.task(&work_id).unwrap().unwrap().0.resident);
     kernel.abort_tasks(&branch, true, rumu_kernel::CancelSource::User);
     wait_until(Duration::from_secs(5), || {
         kernel.is_idle(&branch).unwrap_or(false)
@@ -5931,6 +5955,78 @@ async fn failed_sub_agent_releases_its_branch() {
 /// A sub-agent that started a background task does not return its summary
 /// until the task finished and its loop consumed the completion note — and no
 /// separate wake turn runs on the child.
+/// A sub-agent that finishes normally stops any resident tasks it started so
+/// services do not leak, and does not wake again for their cancellation.
+#[tokio::test]
+async fn finished_sub_agent_stops_its_resident_tasks() {
+    let plugin = Arc::new(background_plugin(
+        "bg",
+        &["serve"],
+        vec![],
+        noop_hooks(),
+        noop_tools(),
+    ));
+    let (kernel, session, branch) = setup_split(
+        vec![plugin],
+        vec![
+            LlmResponse::calls(vec![ToolCall::new(
+                "e1",
+                "agent",
+                json!({ "mode": "fork", "background": false, "task": "run a service" }),
+            )]),
+            LlmResponse::text("parent done"),
+        ],
+        vec![
+            LlmResponse::calls(vec![ToolCall::new(
+                "c1",
+                "serve",
+                json!({ "background": true }),
+            )]),
+            LlmResponse::text("sub-agent done"),
+        ],
+    )
+    .await;
+    let mut rx = kernel.tap_pushes();
+    kernel.prompt(&branch, "go").await.unwrap();
+    let (done, seen) = wait_turn_collect(&mut rx, Some(&branch.0)).await;
+    assert_eq!(done["method"], "turn.done");
+
+    let (nodes, _) = kernel.branch_path(&branch).unwrap();
+    let (text, err) = result_text(&nodes, "e1");
+    assert!(!err, "{text}");
+    assert!(text.starts_with("sub-agent done"), "{text}");
+
+    wait_until(Duration::from_secs(5), || {
+        kernel
+            .tasks(&session)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.call_id == "c1")
+            .is_some_and(|t| t.status == rumu_core::TaskStatus::Cancelled)
+    })
+    .await;
+    let serve = kernel
+        .tasks(&session)
+        .unwrap()
+        .into_iter()
+        .find(|t| t.call_id == "c1")
+        .unwrap();
+    assert!(serve.resident);
+    assert_eq!(serve.status, rumu_core::TaskStatus::Cancelled);
+
+    // No wake turn on the finished child after its resident task was stopped.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let child_wakes = seen
+        .iter()
+        .filter(|v| {
+            v["method"] == "turn.started"
+                && v["params"]["branch"] == serve.branch.0
+                && v["params"]["reason"].as_str() == Some("wake")
+        })
+        .count();
+    assert_eq!(child_wakes, 0, "{seen:?}");
+}
+
 #[tokio::test]
 async fn sub_agent_waits_for_its_own_background_task() {
     let plugin = Arc::new(background_plugin(

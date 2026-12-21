@@ -5,8 +5,8 @@
 //! inbox as notes, under a token-bucket rate limit that defers batches
 //! rather than dropping them; a sustained flood pauses watching without
 //! killing the command. With `silence`, a stretch without events is one.
-//! `task.watch` / `task.unwatch` on `@rumu:/tasks/<id>` adjust, attach, or
-//! stop watching while the command keeps running. The batch still pending
+//! `task.update` on `@rumu:/tasks/<id>` adjusts, attaches, or stops watching
+//! while the command keeps running. The batch still pending
 //! when the watch ends is not posted: it is the task's result, so the
 //! kernel's completion note carries it once. Dropping the run (`task.kill`,
 //! an abort) drops the batching with it, so nothing is posted afterwards.
@@ -322,7 +322,7 @@ pub(super) enum WatchEnd {
 
 /// A live watch handle attached to a running `bash` call. Watching may be
 /// active from the start (`bash`'s `watch` arg) or turned on, replaced, and
-/// turned off while the command keeps running (`task.watch` / `task.unwatch`).
+/// turned off while the command keeps running (`task.update`).
 pub(super) struct Watch {
     /// ` (<description>)`, or empty.
     label: String,
@@ -369,23 +369,71 @@ fn check_not_sub_agent(cx: &Cx) -> ToolResult<()> {
     Ok(())
 }
 
+/// Look up the live kernel task backing the current `bash` call.
+fn current_task_id(cx: &Cx, param: &str) -> ToolResult<TaskId> {
+    let call = cx
+        .call()
+        .filter(|c| c.background)
+        .ok_or_else(|| ToolError::model(format!("`{param}` needs `background: true`")))?;
+    cx.history()
+        .tasks(&cx.session)?
+        .into_iter()
+        .find(|t| t.call_id == call.id && t.branch == cx.branch)
+        .map(|t| t.id)
+        .ok_or_else(|| ToolError::model(format!("`{param}`: no task runs this call")))
+}
+
+/// A validated `watch` change from `task.update`, ready to apply after
+/// `set_resident` succeeds.
+pub(super) enum PreparedWatch {
+    Set {
+        watch: Arc<Watch>,
+        task: TaskId,
+        inbox: Arc<dyn Inbox>,
+        spec: WatchSpec,
+    },
+    Clear(Arc<Watch>),
+}
+
+impl PreparedWatch {
+    pub(super) fn apply(self) -> String {
+        match self {
+            Self::Set {
+                watch,
+                task,
+                inbox,
+                spec,
+            } => {
+                let desc = spec.describe();
+                watch.configure(task, inbox, spec);
+                format!("watching ({desc})")
+            }
+            Self::Clear(watch) => {
+                if watch.unwatch() {
+                    "watch stopped; the command keeps running".to_owned()
+                } else {
+                    "not being watched".to_owned()
+                }
+            }
+        }
+    }
+}
+
 impl WorkspacePlugin {
     /// Check that this `bash` call may watch: a model's background call on a
     /// branch that is not a sub-agent (it waits for its own tasks), with the
     /// task the kernel started for it and valid patterns. `timeout` is the
-    /// watch's lifetime. The task is marked resident: it keeps the branch
-    /// from nothing.
+    /// watch's lifetime. `resident` defaults to `true` for a watch unless the
+    /// caller explicitly passed `false`.
     pub(super) fn watch_for(
         &self,
         cx: &Cx,
         args: WatchArgs,
+        resident: bool,
         timeout: Option<u64>,
         description: Option<&str>,
     ) -> ToolResult<Watch> {
-        let call = cx
-            .call()
-            .filter(|c| c.background)
-            .ok_or_else(|| ToolError::model("`watch` needs `background: true`"))?;
+        let task = current_task_id(cx, "watch")?;
         let spec = WatchSpec::compile(args, self.watch_timing.second)?;
         let inbox = self
             .inbox
@@ -393,15 +441,10 @@ impl WorkspacePlugin {
             .cloned()
             .ok_or_else(|| ToolError::model("`watch` is not available on this host"))?;
         check_not_sub_agent(cx)?;
-        let task = cx
-            .history()
-            .tasks(&cx.session)?
-            .into_iter()
-            .find(|t| t.call_id == call.id && t.branch == cx.branch)
-            .map(|t| t.id)
-            .ok_or_else(|| ToolError::model("`watch`: no task runs this call"))?;
-        cx.set_resident(&task, true)
-            .map_err(|e| ToolError::model(format!("`watch`: {e}")))?;
+        if resident {
+            cx.set_resident(&task, true)
+                .map_err(|e| ToolError::model(format!("`watch`: {e}")))?;
+        }
         Ok(Watch {
             label: format_label(description),
             timing: self.watch_timing,
@@ -421,18 +464,30 @@ impl WorkspacePlugin {
     }
 
     /// Build and register a live [`Watch`] handle for a `bash` call so
-    /// `task.watch` / `task.unwatch` can control it while it runs. Returns
-    /// `None` for calls outside a top-level model call (e.g. `code` scripts).
+    /// `task.update` can control it while it runs, and apply `resident` when
+    /// asked. Returns `None` for calls outside a top-level model call (e.g.
+    /// `code` scripts).
     pub(super) fn bash_watch(
         &self,
         cx: &Cx,
         args: Option<WatchArgs>,
+        resident: Option<bool>,
         timeout: Option<u64>,
         description: Option<&str>,
     ) -> ToolResult<Option<(Arc<Watch>, WatchGuard<'_>)>> {
+        if resident.is_some() && !cx.call().is_some_and(|c| c.background) {
+            return Err(ToolError::model("`resident` needs `background: true`"));
+        }
         let watch = match args {
-            Some(args) => self.watch_for(cx, args, timeout, description)?,
+            Some(args) => {
+                self.watch_for(cx, args, resident.unwrap_or(true), timeout, description)?
+            }
             None => {
+                if resident == Some(true) {
+                    let task = current_task_id(cx, "resident")?;
+                    cx.set_resident(&task, true)
+                        .map_err(|e| ToolError::model(format!("`resident`: {e}")))?;
+                }
                 let Some(call) = cx.call().filter(|c| c.parent.is_none()) else {
                     return Ok(None);
                 };
@@ -458,36 +513,32 @@ impl WorkspacePlugin {
         Ok(Some((watch, WatchGuard { plugin: self, key })))
     }
 
-    /// Start or replace watching on a running `bash` task (`task.watch`).
-    pub(super) fn task_watch(
+    /// Validate a `watch` change from `task.update` (`Some(args)` sets or
+    /// replaces it, `None` stops watching) without mutating anything yet.
+    pub(super) fn prepare_watch_update(
         &self,
         cx: &Cx,
         info: &TaskInfo,
-        args: WatchArgs,
-    ) -> ToolResult<String> {
+        patch: Option<WatchArgs>,
+    ) -> ToolResult<PreparedWatch> {
         let watch = self.running_bash_watch(cx, info)?;
-        let spec = WatchSpec::compile(args, self.watch_timing.second)?;
-        let inbox = self
-            .inbox
-            .get()
-            .cloned()
-            .ok_or_else(|| ToolError::model("`watch` is not available on this host"))?;
-        check_not_sub_agent(cx)?;
-        let desc = spec.describe();
-        watch.configure(info.id.clone(), inbox, spec);
-        Ok(format!("task {}: watching ({desc})", info.id))
-    }
-
-    /// Stop watching a running `bash` task without killing it (`task.unwatch`).
-    pub(super) fn task_unwatch(&self, cx: &Cx, info: &TaskInfo) -> ToolResult<String> {
-        let watch = self.running_bash_watch(cx, info)?;
-        if watch.unwatch() {
-            Ok(format!(
-                "task {}: watch stopped; the command keeps running",
-                info.id
-            ))
-        } else {
-            Ok(format!("task {}: not being watched", info.id))
+        match patch {
+            Some(args) => {
+                let spec = WatchSpec::compile(args, self.watch_timing.second)?;
+                let inbox = self
+                    .inbox
+                    .get()
+                    .cloned()
+                    .ok_or_else(|| ToolError::model("`watch` is not available on this host"))?;
+                check_not_sub_agent(cx)?;
+                Ok(PreparedWatch::Set {
+                    watch,
+                    task: info.id.clone(),
+                    inbox,
+                    spec,
+                })
+            }
+            None => Ok(PreparedWatch::Clear(watch)),
         }
     }
 
@@ -1008,8 +1059,8 @@ impl Watch {
         let pending = taken.and_then(|t| render_batch(cx, &t.task, t.matching, t.batch, t.lines));
         let mut text = format!(
             "watch {task}{} paused: events kept outrunning the rate limit for {}s ({posted} \
-             events delivered). The command is still running — invoke `task.watch` on \
-             {RUMU_WORKSPACE}:/tasks/{task} with a stricter `match`, or `task.kill` if it was \
+             events delivered). The command is still running — invoke `task.update` on \
+             {RUMU_WORKSPACE}:/tasks/{task} with a stricter `watch`, or `task.kill` if it was \
              only a monitor.",
             self.label,
             self.timing.flood.as_secs()
@@ -1216,6 +1267,7 @@ mod tests {
                 ended_at: None,
                 truncated: false,
                 is_error: false,
+                resident: false,
                 result: None,
                 data: None,
             },
@@ -1385,7 +1437,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (plugin, _host, _inbox, cx, _home) = setup(dir.path(), BranchKind::Main);
         let args = serde_json::from_value(json!({ "until": "EXIT=" })).unwrap();
-        let watch = plugin.watch_for(&cx, args, None, None).unwrap();
+        let watch = plugin.watch_for(&cx, args, true, None, None).unwrap();
         let exec = async { watch.push("EXIT=0\n") };
         let ended = match watch.run(exec, &cx).await {
             Err(WatchEnd::Until(msg)) => msg,
@@ -1460,8 +1512,8 @@ mod tests {
         assert!(posts.len() > BUCKET as usize, "{posts:?}");
         let pause = posts.last().unwrap();
         assert!(pause.starts_with("watch t-w paused: "), "{pause}");
-        assert!(pause.contains("task.watch"), "{pause}");
-        assert!(pause.contains("stricter `match`"), "{pause}");
+        assert!(pause.contains("task.update"), "{pause}");
+        assert!(pause.contains("stricter `watch`"), "{pause}");
         // Every line delivered up to the pause arrived in order, exactly once.
         let seen: Vec<u64> = posts
             .iter()
@@ -1635,14 +1687,14 @@ mod tests {
         }
         assert_eq!(texts(&inbox), ["watch t-w: +1 lines (L 1–1)\nnoise-1"]);
 
-        // Tighten the watch in place via `task.watch`.
+        // Tighten the watch in place via `task.update`.
         let tightened = plugin
             .call_tool(
                 "invoke",
                 json!({
-                    "action": "task.watch",
+                    "action": "task.update",
                     "path": "@rumu:/tasks/t-w",
-                    "args": { "match": "ERROR" },
+                    "args": { "watch": { "match": "ERROR" } },
                 }),
                 &cx,
             )
@@ -1654,11 +1706,16 @@ mod tests {
             "task t-w: watching (match=\"ERROR\")"
         );
 
-        // `read @rumu:/tasks/t-w` reports the active watch.
+        // `read @rumu:/tasks/t-w` reports both `resident: true` and the active watch.
         let summary = plugin
             .call_tool("read", json!({ "path": "@rumu:/tasks/t-w" }), &cx)
             .await
             .unwrap();
+        assert!(
+            summary.content.text.contains("\nresident: true\n"),
+            "{}",
+            summary.content.text
+        );
         assert!(
             summary.content.text.contains("\nwatch: match=\"ERROR\"\n"),
             "{}",
@@ -1681,11 +1738,15 @@ mod tests {
             ]
         );
 
-        // Detach watching without killing the command.
+        // Stop watching (and keep or toggle resident independently) without killing the command.
         let unwatched = plugin
             .call_tool(
                 "invoke",
-                json!({ "action": "task.unwatch", "path": "@rumu:/tasks/t-w" }),
+                json!({
+                    "action": "task.update",
+                    "path": "@rumu:/tasks/t-w",
+                    "args": { "watch": null },
+                }),
                 &cx,
             )
             .await
@@ -1695,6 +1756,11 @@ mod tests {
             .call_tool("read", json!({ "path": "@rumu:/tasks/t-w" }), &cx)
             .await
             .unwrap();
+        assert!(
+            summary.content.text.contains("\nresident: true\n"),
+            "{}",
+            summary.content.text
+        );
         assert!(
             !summary.content.text.contains("\nwatch: "),
             "{}",
@@ -1749,9 +1815,9 @@ mod tests {
             .call_tool(
                 "invoke",
                 json!({
-                    "action": "task.watch",
+                    "action": "task.update",
                     "path": "@rumu:/tasks/t-w",
-                    "args": { "match": "MATCH" },
+                    "args": { "watch": { "match": "MATCH" } },
                 }),
                 &cx,
             )
@@ -1819,9 +1885,9 @@ mod tests {
             .call_tool(
                 "invoke",
                 json!({
-                    "action": "task.watch",
+                    "action": "task.update",
                     "path": "@rumu:/tasks/t-w",
-                    "args": { "match": "ALERT" },
+                    "args": { "watch": { "match": "ALERT" } },
                 }),
                 &cx,
             )
@@ -1841,9 +1907,8 @@ mod tests {
         );
     }
 
-    /// `task.watch` / `task.unwatch` refuse ended tasks, tasks on another
-    /// branch, non-bash tasks, and invalid patterns (leaving an active watch
-    /// untouched).
+    /// `task.update` refuses ended tasks, tasks on another branch, non-bash
+    /// tasks, empty updates, and invalid patterns.
     #[tokio::test]
     async fn task_watch_refuses_invalid_targets_and_bad_patterns() {
         let dir = tempfile::tempdir().unwrap();
@@ -1853,7 +1918,11 @@ mod tests {
         let out = plugin
             .call_tool(
                 "invoke",
-                json!({ "action": "task.watch", "path": "@rumu:/tasks/t-w", "args": {} }),
+                json!({
+                    "action": "task.update",
+                    "path": "@rumu:/tasks/t-w",
+                    "args": { "watch": {} },
+                }),
                 &cx,
             )
             .await
@@ -1871,7 +1940,11 @@ mod tests {
         let out = plugin
             .call_tool(
                 "invoke",
-                json!({ "action": "task.unwatch", "path": "@rumu:/tasks/t-w" }),
+                json!({
+                    "action": "task.update",
+                    "path": "@rumu:/tasks/t-w",
+                    "args": { "watch": null },
+                }),
                 &cx,
             )
             .await
@@ -1889,7 +1962,11 @@ mod tests {
         let out = plugin
             .call_tool(
                 "invoke",
-                json!({ "action": "task.watch", "path": "@rumu:/tasks/t-w", "args": {} }),
+                json!({
+                    "action": "task.update",
+                    "path": "@rumu:/tasks/t-w",
+                    "args": { "watch": {} },
+                }),
                 &cx,
             )
             .await
@@ -1901,5 +1978,160 @@ mod tests {
             out.content.text
         );
         assert!(inbox.posts().is_empty());
+
+        // Empty update is refused.
+        let out = plugin
+            .call_tool(
+                "invoke",
+                json!({
+                    "action": "task.update",
+                    "path": "@rumu:/tasks/t-w",
+                    "args": {},
+                }),
+                &cx,
+            )
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        assert!(
+            out.content
+                .text
+                .contains("at least one of `resident` or `watch`"),
+            "{}",
+            out.content.text
+        );
+    }
+
+    /// `bash` accepts `resident` with `background: true` (including in a
+    /// sub-agent), rejects it in the foreground, and `watch` defaults
+    /// `resident` to `true` unless `resident: false` is passed.
+    #[tokio::test]
+    async fn bash_resident_parameter_and_watch_default() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Foreground `resident` is refused.
+        let (plugin, host, _, _, _home) = setup(dir.path(), BranchKind::Main);
+        let out = plugin
+            .call_tool(
+                "bash",
+                json!({ "command": "echo hi", "resident": true }),
+                &host.cx(),
+            )
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        assert!(
+            out.content
+                .text
+                .contains("`resident` needs `background: true`"),
+            "{}",
+            out.content.text
+        );
+
+        // Background `resident: true` marks the task resident (also in a sub-agent).
+        let agent = BranchKind::Agent {
+            task: "t".into(),
+            parent_branch: BranchId::new(),
+            call_id: "c".into(),
+            via_plugin: false,
+            inherit: Default::default(),
+        };
+        let (plugin, host, _, cx, _home2) = setup(dir.path(), agent);
+        let out = plugin
+            .call_tool(
+                "bash",
+                json!({ "command": "echo ok", "resident": true }),
+                &cx,
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content.text);
+        assert!(host.tasks.lock().unwrap()[0].0.resident);
+
+        // `watch` defaults `resident` to `true`, but `resident: false` overrides it.
+        let (plugin, host, _, cx, _home3) = setup(dir.path(), BranchKind::Main);
+        let out = plugin
+            .call_tool(
+                "bash",
+                json!({ "command": "echo ok", "watch": {}, "resident": false }),
+                &cx,
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content.text);
+        assert!(!host.tasks.lock().unwrap()[0].0.resident);
+    }
+
+    /// `task.update` can change `resident` and `watch` in one call, and leaves
+    /// `resident` untouched when `watch` validation fails.
+    #[tokio::test]
+    async fn task_update_combines_resident_and_watch_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let (plugin, host, _inbox, cx, _home) = setup(dir.path(), BranchKind::Main);
+        let gate = dir.path().join("gate");
+        let script = format!(
+            "echo hi; until [ -f {} ]; do sleep 0.02; done",
+            gate.display()
+        );
+        let run_plugin = plugin.clone();
+        let run_cx = cx.clone();
+        let handle = tokio::spawn(async move {
+            run_plugin
+                .call_tool("bash", json!({ "command": script }), &run_cx)
+                .await
+                .unwrap()
+        });
+        for _ in 0..100 {
+            if host.tasks.lock().unwrap()[0].1.contains("hi\n") {
+                break;
+            }
+            tokio::time::sleep(20 * MS).await;
+        }
+
+        // Invalid regex in `watch` fails before touching `resident`.
+        let bad = plugin
+            .call_tool(
+                "invoke",
+                json!({
+                    "action": "task.update",
+                    "path": "@rumu:/tasks/t-w",
+                    "args": { "resident": true, "watch": { "match": "(" } },
+                }),
+                &cx,
+            )
+            .await
+            .unwrap();
+        assert!(bad.is_error);
+        assert!(!host.tasks.lock().unwrap()[0].0.resident);
+
+        // Both `resident` and `watch` apply together.
+        let ok = plugin
+            .call_tool(
+                "invoke",
+                json!({
+                    "action": "task.update",
+                    "path": "@rumu:/tasks/t-w",
+                    "args": { "resident": true, "watch": { "match": "ERR" } },
+                }),
+                &cx,
+            )
+            .await
+            .unwrap();
+        assert!(!ok.is_error, "{}", ok.content.text);
+        assert!(
+            ok.content.text.contains("resident = true"),
+            "{}",
+            ok.content.text
+        );
+        assert!(
+            ok.content.text.contains("watching (match=\"ERR\")"),
+            "{}",
+            ok.content.text
+        );
+        assert!(host.tasks.lock().unwrap()[0].0.resident);
+
+        std::fs::write(&gate, "").unwrap();
+        let out = handle.await.unwrap();
+        assert!(!out.is_error, "{}", out.content.text);
     }
 }

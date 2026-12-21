@@ -35,6 +35,11 @@ truncated: boolean,
  */
 is_error: boolean, 
 /**
+ * A resident task (service, tunnel, or watch): keeps no branch busy and
+ * does not trigger silence reminders.
+ */
+resident: boolean, 
+/**
  * The final result, once the task ended.
  */
 result?: Content | null, 

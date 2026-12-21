@@ -3946,6 +3946,7 @@ async fn task_read_renders_status_and_output() {
         ended_at: Some(2),
         truncated: false,
         is_error: false,
+        resident: false,
         result: Some(Content::text("ignored")),
         data: None,
     };
@@ -4012,12 +4013,9 @@ async fn task_read_renders_status_and_output() {
         listed.content.text.ends_with(
             "\n\nfiles:\n  output — its whole buffered output (then its result); page with \
              `offset`/`limit`\n\nactions:\n  task.kill() — cancel it (a command's whole process \
-             tree) and report how it ended\n  task.detach() — stop waiting for it: a service left \
-             running no longer keeps the session waiting or reminds you of its silence\n  \
-             task.attach() — wait for it again, as for any task (a `watch` whose result you \
-             need)\n  task.watch(match?: string, until?: string, silence?: integer) — start or \
-             change a watch on a running bash task without restarting it\n  task.unwatch() — stop \
-             watching a running bash task without killing it"
+             tree) and report how it ended\n  task.update(resident?: boolean, watch?: object) — \
+             change `resident` and/or `watch` on a running task without restarting it (`watch: \
+             null` stops watching)"
         ),
         "{}",
         listed.content.text
@@ -4046,6 +4044,7 @@ async fn sub_agent_tasks_nest_and_summarize_the_sub_agent() {
         ended_at: None,
         truncated: false,
         is_error: false,
+        resident: false,
         result: None,
         data: None,
     };
@@ -4138,6 +4137,7 @@ async fn tasks_list_keeps_running_and_latest_finished_and_read_pages_all() {
         ended_at: Some(1000),
         truncated: false,
         is_error: false,
+        resident: false,
         result: None,
         data: None,
     };
@@ -4243,6 +4243,7 @@ async fn invoke_runs_declared_actions_and_explains_the_rest() {
         ended_at: None,
         truncated: false,
         is_error: false,
+        resident: false,
         result: None,
         data: None,
     };
@@ -4254,12 +4255,16 @@ async fn invoke_runs_declared_actions_and_explains_the_rest() {
         .unwrap();
     assert!(!out.is_error, "{}", out.content.text);
     assert_eq!(out.content.text, "task t1: cancelled");
-    let out = invoke(json!({ "action": "task.detach", "path": "@rumu:/tasks/t1" }))
-        .await
-        .unwrap();
+    let out = invoke(json!({
+        "action": "task.update",
+        "path": "@rumu:/tasks/t1",
+        "args": { "resident": true },
+    }))
+    .await
+    .unwrap();
     assert_eq!(
         out.content.text,
-        "task t1 detached: it runs on without keeping the session waiting"
+        "task t1: resident = true (runs on without keeping the session waiting)"
     );
 
     let refused = |out: ToolOutput, wants: &str| {
@@ -4298,13 +4303,11 @@ async fn invoke_runs_declared_actions_and_explains_the_rest() {
         invoke(json!({ "action": "task.pause", "path": "@rumu:/tasks/t1" }))
             .await
             .unwrap(),
-        "no action `task.pause`; `@rumu:/tasks/t1` has `task.kill`, `task.detach`, \
-         `task.attach`, `task.watch`, `task.unwatch`; rumu's actions: `deck.mount` on \
-         `@rumu:/decks/<name>`, `deck.unmount` on `@rumu:/decks/<name>`, `session.create` on \
-         `@rumu:/sessions`, `session.wait` on `@rumu:/sessions/<sid>`, `branch.send` on \
-         `@rumu:/sessions/<sid>/branches/<bid>`, `task.kill` on `@rumu:/tasks/<id>`, \
-         `task.detach` on `@rumu:/tasks/<id>`, `task.attach` on `@rumu:/tasks/<id>`, \
-         `task.watch` on `@rumu:/tasks/<id>`, `task.unwatch` on `@rumu:/tasks/<id>`",
+        "no action `task.pause`; `@rumu:/tasks/t1` has `task.kill`, `task.update`; rumu's \
+         actions: `deck.mount` on `@rumu:/decks/<name>`, `deck.unmount` on \
+         `@rumu:/decks/<name>`, `session.create` on `@rumu:/sessions`, `session.wait` on \
+         `@rumu:/sessions/<sid>`, `branch.send` on `@rumu:/sessions/<sid>/branches/<bid>`, \
+         `task.kill` on `@rumu:/tasks/<id>`, `task.update` on `@rumu:/tasks/<id>`",
     );
     // Arguments the action does not take come back with its schema.
     refused(

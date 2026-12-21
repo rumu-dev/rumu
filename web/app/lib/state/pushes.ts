@@ -201,6 +201,7 @@ function onTaskInfo(p: TaskInfoPush): void {
 
 function onTaskProgress(p: TaskProgressPush): void {
   if (p.kind && state.tasks[p.id]) state.tasks[p.id]!.kind = p.kind
+  if (p.resident !== undefined && state.tasks[p.id]) state.tasks[p.id]!.resident = p.resident
   if (p.append) appendTaskOutput(p.id, p.append)
   if (p.data && state.tasks[p.id]) state.tasks[p.id]!.data = p.data
 }

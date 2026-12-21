@@ -1381,6 +1381,7 @@ mod tests {
                 ended_at: None,
                 truncated: false,
                 is_error: false,
+                resident: false,
                 result: Some(rumu_core::Content::text("not persisted")),
                 data: None,
             };
@@ -1393,6 +1394,7 @@ mod tests {
                 id: TaskId::new(),
                 status: rumu_core::TaskStatus::Running,
                 started_at: task.started_at + 1,
+                resident: true,
                 ..task.clone()
             };
             store.append_task(&second).unwrap();
@@ -1400,7 +1402,9 @@ mod tests {
             let open = store.tasks_of(&session.id).unwrap();
             assert_eq!(open.len(), 2, "one row per id");
             assert_eq!(open[0].status, rumu_core::TaskStatus::Done);
+            assert!(!open[0].resident);
             assert_eq!(open[1].status, rumu_core::TaskStatus::Running);
+            assert!(open[1].resident);
             (session.id, branch.id, open[1].clone())
         };
 
