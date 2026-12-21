@@ -175,7 +175,7 @@ impl WorkspacePlugin {
             .lock()
             .unwrap()
             .contains(&(at.cx.session.clone(), sid.clone()));
-        if !can_see(at.state, &info) && !started {
+        if !can_see(&self.decks, at.state, &info) && !started {
             return Err(missing());
         }
         let target = super::session::find_branch(&branches, bid, &sid.0)?;
@@ -249,7 +249,7 @@ impl WorkspacePlugin {
         }
         let missing = || ToolError::model(format!("no session `{sid}`"));
         let (info, _, _) = at.cx.history().session_tree(&sid).map_err(|_| missing())?;
-        let visible = can_see(at.state, &info);
+        let visible = can_see(&self.decks, at.state, &info);
         let started = self
             .started
             .lock()

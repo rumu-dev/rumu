@@ -254,9 +254,9 @@ async fn an_approved_task_is_done_by_the_other_assistant() {
     assert_eq!(asked, 1);
     assert!(reply.contains("of `ledger` is idle"), "{reply}");
     assert!(reply.contains("budget 300"), "{reply}");
-    // Outside any project ledger's session is its own: scout gets the reply
-    // it waited for, not the transcript.
-    assert!(!reply.contains("[transcript:"), "{reply}");
+    // Non-private assistant sessions are readable without mounting, so scout
+    // gets the transcript pointer alongside the reply.
+    assert!(reply.contains("[transcript: @rumu:/sessions/"), "{reply}");
     // ledger worked from its own library…
     assert!(reply.contains("recalled: true"), "{reply}");
     // …and kept a card of its own.

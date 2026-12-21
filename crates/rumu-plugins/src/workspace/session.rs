@@ -63,17 +63,13 @@ const MIN_ABBR: usize = 8;
 /// A node address prefix shorter than this does not resolve.
 const MIN_PREFIX: usize = 4;
 
-/// The deck a session belongs to: its project deck when it has one, else its
-/// assistant deck.
-fn owner(info: &SessionInfo) -> &str {
-    info.project.as_deref().unwrap_or(&info.assistant)
-}
-
-/// Whether this path may see `info`'s session: its owning deck is mounted on
-/// the branch. A session's conversation is part of its project's memory, or
-/// of its assistant's when it has no project.
-pub(super) fn can_see(state: &PathState, info: &SessionInfo) -> bool {
-    state.mounts.iter().any(|m| m.deck == owner(info))
+/// Whether this path may see `info`'s session: both its project deck (if any)
+/// and its assistant deck are visible to this session (non-private, or private
+/// and reachable through this session's mounts). A deleted deck is not private.
+pub(super) fn can_see(decks: &rumu_cards::Decks, state: &PathState, info: &SessionInfo) -> bool {
+    let deck_visible =
+        |id: &str| decks.get(id).is_none() || decks.visible(id, &state.assistant, &state.mounts);
+    info.project.as_deref().is_none_or(&deck_visible) && deck_visible(&info.assistant)
 }
 
 /// Sessions an unpaged `list /sessions` shows; `read` with `offset` /
@@ -92,17 +88,16 @@ pub(super) struct Sessions;
 #[async_trait]
 impl vfs::Node for Sessions {
     fn about(&self) -> &'static str {
-        "past conversations you can see: yours and the mounted decks'"
+        "past conversations you can see"
     }
 
     fn doc(&self, _at: &At<'_>) -> &'static str {
-        "Past conversations you can see (those of the mounted decks: this project's, or your \
-         own outside any project), most recently updated first; `read` with `offset` / `limit` \
-         pages them all. `@rumu:/sessions/<session>` is \
-         one's overview with its branches as node ranges; `.../<node>` reads one node in full, \
-         `.../<from>..<to>` a stretch of a branch (long bodies clipped). A node is named by \
-         its id or an unambiguous prefix of 4+ characters. `search` with this scope (or a \
-         session's) finds nodes. Read-only; `session.create` starts a new one."
+        "Past conversations (every non-private session, plus those of private decks you mount), \
+         most recently updated first; `read` with `offset` / `limit` pages them all. \
+         `@rumu:/sessions/<session>` is one's overview with its branches; `.../<node>` reads one \
+         node in full, `.../<from>..<to>` a stretch of a branch (long bodies clipped). A node is \
+         named by its id or an unambiguous prefix of 4+ characters. `search` with this scope (or \
+         a session's) finds nodes. Read-only; `session.create` starts a new one."
     }
 
     async fn list(&self, at: &At<'_>) -> Out {
@@ -156,7 +151,7 @@ impl vfs::Node for Sessions {
 /// One line per visible session (or `/sessions/by-assistant/<id>`'s
 /// assistant's), most recently updated first.
 fn session_lines(at: &At<'_>) -> ToolResult<Vec<String>> {
-    let mut sessions = visible_sessions(at.cx, at.opt("id"))?;
+    let mut sessions = visible_sessions(at.p.decks(), at.cx, at.opt("id"))?;
     sessions.sort_by_key(|s| Reverse(s.updated_at));
     let mut lines = Vec::with_capacity(sessions.len());
     for s in &sessions {
@@ -222,7 +217,7 @@ impl vfs::Node for ByAssistant {
 
     async fn list(&self, at: &At<'_>) -> Out {
         let own = at.state.assistant.clone();
-        let mut ids: Vec<String> = visible_sessions(at.cx, None)?
+        let mut ids: Vec<String> = visible_sessions(at.p.decks(), at.cx, None)?
             .into_iter()
             .map(|s| s.assistant)
             .collect();
@@ -262,12 +257,12 @@ impl vfs::Node for Session {
             Ok(t) => t,
             Err(e) => return Err(ToolError::model(format!("no session `{sid}`: {e}"))),
         };
-        if !can_see(at.state, &info) {
+        if !can_see(at.p.decks(), at.state, &info) {
             return Err(ToolError::model(format!("no session `{sid}`")));
         }
         let text = match what {
             // The overview.
-            "" => render_overview(&info, &branches),
+            "" => render_overview(at.p.decks(), &info, &branches),
             // A range `<a>..<b>` or a single node.
             node if node.contains("..") => {
                 let (a, b) = node.split_once("..").expect("checked for `..`");
@@ -355,7 +350,7 @@ impl vfs::Node for Branches {
             Ok(t) => t,
             Err(_) => return Err(ToolError::model(format!("no session `{sid}`"))),
         };
-        if !can_see(at.state, &info) {
+        if !can_see(at.p.decks(), at.state, &info) {
             return Err(ToolError::model(format!("no session `{sid}`")));
         }
         Ok(branch_lines(&info, &branches).into())
@@ -423,7 +418,7 @@ fn branch_transcript(at: &At<'_>, budget: Option<usize>) -> ToolResult<String> {
         Ok(t) => t,
         Err(_) => return Err(ToolError::model(format!("no session `{sid}`"))),
     };
-    if !can_see(at.state, &info) {
+    if !can_see(at.p.decks(), at.state, &info) {
         return Err(ToolError::model(format!("no session `{sid}`")));
     }
     let b = find_branch(&branches, bid, sid)?;
@@ -474,10 +469,14 @@ pub(super) fn branch_tail(cx: &Cx, branch: &rumu_core::BranchId) -> ToolResult<O
 
 /// The sessions this path may see, optionally only `only`'s (an assistant
 /// deck id, which must have some).
-fn visible_sessions(cx: &Cx, only: Option<&str>) -> ToolResult<Vec<SessionInfo>> {
+fn visible_sessions(
+    decks: &rumu_cards::Decks,
+    cx: &Cx,
+    only: Option<&str>,
+) -> ToolResult<Vec<SessionInfo>> {
     let state = cx.state()?;
     let mut sessions = cx.history().sessions()?;
-    sessions.retain(|s| can_see(&state, s));
+    sessions.retain(|s| can_see(decks, &state, s));
     if let Some(id) = only {
         sessions.retain(|s| s.assistant == id);
         if sessions.is_empty() {
@@ -491,17 +490,24 @@ fn visible_sessions(cx: &Cx, only: Option<&str>) -> ToolResult<Vec<SessionInfo>>
 }
 
 impl WorkspacePlugin {
-    /// The ` by <assistant>` suffix of a session line, for another assistant
-    /// deck's session (as catalog lines name another author).
+    /// The ` in <project>` and ` by <assistant>` suffixes of a session line.
     fn session_owner(&self, info: &SessionInfo, cx: &Cx) -> ToolResult<String> {
-        if info.assistant == cx.state()?.assistant {
-            return Ok(String::new());
+        let mut out = String::new();
+        if let Some(pid) = &info.project {
+            let name = self
+                .decks()
+                .get(pid)
+                .map_or_else(|| pid.clone(), |d| d.meta.name.clone());
+            out.push_str(&format!("  in {name}"));
         }
-        let name = self
-            .decks()
-            .get(&info.assistant)
-            .map_or_else(|| info.assistant.clone(), |d| d.meta.name.clone());
-        Ok(format!("  by {name}"))
+        if info.assistant != cx.state()?.assistant {
+            let name = self
+                .decks()
+                .get(&info.assistant)
+                .map_or_else(|| info.assistant.clone(), |d| d.meta.name.clone());
+            out.push_str(&format!("  by {name}"));
+        }
+        Ok(out)
     }
 
     /// The session half of `search`: the history index's BM25-ranked nodes
@@ -520,7 +526,7 @@ impl WorkspacePlugin {
         if query.trim().is_empty() {
             return Err(ToolError::model("search: empty query"));
         }
-        let mut sessions = visible_sessions(cx, assistant)?;
+        let mut sessions = visible_sessions(self.decks(), cx, assistant)?;
         if !only.is_empty() {
             sessions.retain(|s| s.id.0 == only);
         }
@@ -906,13 +912,22 @@ fn abbreviate(id: &str, len: usize) -> String {
 
 /// The session overview: `key: value` header lines plus one line per
 /// branch, sorted by `created_at`, each with its address.
-fn render_overview(info: &SessionInfo, branches: &[Branch]) -> String {
+fn render_overview(decks: &rumu_cards::Decks, info: &SessionInfo, branches: &[Branch]) -> String {
     let mut out = format!(
-        "session: {}\ntitle: {}\nupdated: {}\nbranches:\n",
+        "session: {}\ntitle: {}\n",
         info.id,
         quote(&info.title, QUOTE_CHARS),
-        iso_local(info.updated_at)
     );
+    if let Some(pid) = &info.project {
+        let name = decks
+            .get(pid)
+            .map_or_else(|| pid.clone(), |d| d.meta.name.clone());
+        out.push_str(&format!("project: {name}\n"));
+    }
+    out.push_str(&format!(
+        "updated: {}\nbranches:\n",
+        iso_local(info.updated_at)
+    ));
     out.push_str(&branch_lines(info, branches));
     out
 }

@@ -349,14 +349,14 @@ History is git. There is no other log.
   Forks and sub-agents inherit it. Sessions stay disposable.
 - The sidebar groups sessions by project (see [Projects](projects.md)). A new
   session picks the assistant it runs as.
-- `@rumu:/sessions` shows the sessions of every mounted deck: a conversation
-  is part of its project deck's memory, or of its assistant deck's when it has
-  no project, so mounting the deck opens it, read-only like all sessions.
-  Lines for another assistant's sessions name it, and the line of the session
-  the call runs in is marked `(current)`. `@rumu:/sessions/by-assistant` lists
-  the assistants whose sessions are visible, and
-  `@rumu:/sessions/by-assistant/<deck id>` lists one assistant's visible
-  sessions; it is also a `search` scope. An assistant with no visible
+- `@rumu:/sessions` shows every session whose project deck (if any) and
+  assistant deck are visible — all non-private sessions, plus those of
+  private decks mounted on the branch, read-only like all sessions. Lines
+  label a session's project (`in <project>`) and another assistant
+  (`by <assistant>`), and the session the call runs in is marked `(current)`.
+  `@rumu:/sessions/by-assistant` lists the assistants whose sessions are
+  visible, and `@rumu:/sessions/by-assistant/<deck id>` lists one assistant's
+  visible sessions; it is also a `search` scope. An assistant with no visible
   sessions is refused.
 - The first model call of a path gets a one-time note: which assistant this is,
   the project and its workspaces, the mount table, the placement rules above,

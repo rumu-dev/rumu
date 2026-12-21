@@ -63,12 +63,12 @@ An assistant works in any project.
   `@scratch`) is the default; the result or note of the move says so when the
   default changes.
 - Dynamic project entry: an unassigned session automatically enters a unique
-  non-private project when a prompt mentions a path under its workspaces, when
-  `workspace.cd` targets one, or when the model invokes `deck.mount` with
-  `project: true` (no approval needed from an unassigned session). Such mounts
-  are marked `auto: true`; the web header offers a one-click undo that leaves
-  the project and records `project.declined`, disabling further automatic
-  attachment on that branch. Private projects never auto-enter.
+  non-private project when `workspace.cd` targets one of its workspaces, or
+  when the model invokes `deck.mount` with `project: true` (no approval needed
+  from an unassigned session). Such mounts are marked `auto: true`; the web
+  header offers a one-click undo that leaves the project and records
+  `project.declined`, disabling further automatic attachment on that branch.
+  Private projects never auto-enter.
 
 ## Sessions in a project
 
@@ -109,12 +109,11 @@ An assistant works in any project.
   projects stays with the assistant's mounts: the user (`/cards/user`),
   general knowledge (`/cards/world`) and the assistant's own lessons
   (`/cards/self`).
-- A session's conversation belongs to one deck: its project's, or its
-  assistant's when it has no project. Mounting a deck opens its sessions,
-  as the project or borrowed, so `@rumu:/sessions` in a project session lists
-  that project's sessions, whichever assistant ran them, and the assistant's
-  sessions outside any project. Another project's sessions are listed only
-  while its deck is mounted (a private one's too).
+- `@rumu:/sessions` shows every session whose project deck (if any) and
+  assistant deck are visible: all non-private sessions are readable and
+  searchable across projects without mounting their decks, while a `private:
+  true` project's (or assistant's) sessions stay hidden unless its deck is
+  mounted.
 - The sidebar groups sessions by the same rule: a project's group is exactly
   the sessions it is the project of.
 

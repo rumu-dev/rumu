@@ -2271,17 +2271,27 @@ async fn session_listing_and_overview() {
     );
 }
 
-/// Another assistant's sessions are hidden until its deck is mounted; then
-/// `list` and `search` show them (naming it), and `assistant` narrows both.
+/// Another non-private assistant's sessions are visible without mounting its
+/// deck (naming it, and narrowable via `by-assistant`); a private assistant's
+/// sessions stay hidden until its deck is mounted.
 #[tokio::test]
-async fn mounted_assistant_sessions_are_visible() {
+async fn assistant_session_visibility_respects_private_decks() {
     const LEDGER: &str = "0193a2f1-0000-7000-8000-00000000b2b2";
+    const SECRET: &str = "0193a2f1-0000-7000-8000-00000000b3b3";
     let home = tempfile::tempdir().unwrap();
     crate::testutil::main_deck(home.path());
     crate::testutil::create_deck(
         home.path(),
         "ledger",
         Some(&format!("id: {LEDGER}\nname: ledger\nassistant: true\n")),
+        &[],
+    );
+    crate::testutil::create_deck(
+        home.path(),
+        "secret",
+        Some(&format!(
+            "id: {SECRET}\nname: secret\nassistant: true\nprivate: true\n"
+        )),
         &[],
     );
     let plugin = deck_plugin(home.path());
@@ -2292,41 +2302,34 @@ async fn mounted_assistant_sessions_are_visible() {
     other.id = rumu_core::SessionId::from("01SLEDGERSESSION000000000000");
     other.title = "budget".into();
     other.assistant = LEDGER.into();
-    host.sessions.lock().unwrap().push(other.clone());
-    host.session_trees
+    let (mut hidden, hidden_nodes, hidden_branches) = staged_session();
+    hidden.id = rumu_core::SessionId::from("01SSECRETSESSION000000000000");
+    hidden.title = "classified".into();
+    hidden.assistant = SECRET.into();
+    host.sessions
         .lock()
         .unwrap()
-        .push((other.id.clone(), other, other_nodes, other_branches));
+        .extend([other.clone(), hidden.clone()]);
+    host.session_trees.lock().unwrap().extend([
+        (other.id.clone(), other, other_nodes, other_branches),
+        (hidden.id.clone(), hidden, hidden_nodes, hidden_branches),
+    ]);
     let cx = host.cx();
     let call = |tool: &'static str, args: serde_json::Value| {
         let (plugin, cx) = (&plugin, &cx);
         async move { plugin.call_tool(tool, args, cx).await.unwrap() }
     };
     let ledger_path = "@rumu:/sessions/01SLEDGERSESSION000000000000";
+    let secret_path = "@rumu:/sessions/01SSECRETSESSION000000000000";
     let by_ledger = format!("@rumu:/sessions/by-assistant/{LEDGER}");
+    let by_secret = format!("@rumu:/sessions/by-assistant/{SECRET}");
     let by_main = format!(
         "@rumu:/sessions/by-assistant/{}",
         crate::testutil::MAIN_DECK
     );
 
-    // Not mounted: hidden everywhere, and the filter is refused.
-    let out = call("list", json!({ "path": "@rumu:/sessions" })).await;
-    assert!(!out.content.text.contains("LEDGER"), "{}", out.content.text);
-    let out = call("read", json!({ "path": ledger_path })).await;
-    assert!(out.is_error, "{}", out.content.text);
-    let out = call("list", json!({ "path": by_ledger })).await;
-    assert!(
-        out.is_error && out.content.text.contains("no visible sessions"),
-        "{}",
-        out.content.text
-    );
-
-    // Mounted: listed and searchable, named by its deck.
-    host.state
-        .lock()
-        .unwrap()
-        .mounts
-        .push(rumu_core::CardMount::new(LEDGER, "/cards/ledger", false));
+    // Public other assistant is visible without mounting; private assistant is
+    // hidden everywhere until mounted.
     let out = call("list", json!({ "path": "@rumu:/sessions" })).await;
     let ledger_line = out
         .content
@@ -2338,6 +2341,7 @@ async fn mounted_assistant_sessions_are_visible() {
         ledger_line.ends_with("\"budget\"  by ledger"),
         "{ledger_line}"
     );
+    assert!(!out.content.text.contains("SECRET"), "{}", out.content.text);
     assert!(
         !out.content
             .text
@@ -2348,6 +2352,14 @@ async fn mounted_assistant_sessions_are_visible() {
     );
     let out = call("read", json!({ "path": ledger_path })).await;
     assert!(!out.is_error, "{}", out.content.text);
+    let out = call("read", json!({ "path": secret_path })).await;
+    assert!(out.is_error, "{}", out.content.text);
+    let out = call("list", json!({ "path": by_secret })).await;
+    assert!(
+        out.is_error && out.content.text.contains("no visible sessions"),
+        "{}",
+        out.content.text
+    );
     let out = call(
         "search",
         json!({ "query": "config", "scope": "@rumu:/sessions" }),
@@ -2355,6 +2367,11 @@ async fn mounted_assistant_sessions_are_visible() {
     .await;
     assert!(
         out.content.text.contains(ledger_path),
+        "{}",
+        out.content.text
+    );
+    assert!(
+        !out.content.text.contains(secret_path),
         "{}",
         out.content.text
     );
@@ -2384,6 +2401,21 @@ async fn mounted_assistant_sessions_are_visible() {
     );
     assert!(
         out.content.text.contains("01STESTSSESSION0000000000000"),
+        "{}",
+        out.content.text
+    );
+
+    // Mounting the private assistant deck opens its sessions.
+    host.state
+        .lock()
+        .unwrap()
+        .mounts
+        .push(rumu_core::CardMount::new(SECRET, "/cards/secret", false));
+    let out = call("read", json!({ "path": secret_path })).await;
+    assert!(!out.is_error, "{}", out.content.text);
+    let out = call("list", json!({ "path": by_secret })).await;
+    assert!(
+        out.content.text.contains("\"classified\"  by secret"),
         "{}",
         out.content.text
     );
@@ -5557,7 +5589,8 @@ async fn workspace_listing_reads_and_ad_hoc_cd() {
 }
 
 #[tokio::test]
-async fn sessions_belong_to_their_project_or_assistant_deck() {
+async fn project_session_visibility_respects_private_decks() {
+    const PRIVATE_PROJ: &str = "0193a2f1-0000-7000-8000-00000000b4b4";
     const OTHER: &str = "0193a2f1-0000-7000-8000-00000000b2b2";
     let home = tempfile::tempdir().unwrap();
     crate::testutil::main_deck(home.path());
@@ -5565,6 +5598,14 @@ async fn sessions_belong_to_their_project_or_assistant_deck() {
         home.path(),
         "proj",
         Some(&format!("id: {PROJECT_ID}\nname: proj\nproject: true\n")),
+        &[],
+    );
+    crate::testutil::create_deck(
+        home.path(),
+        "vault",
+        Some(&format!(
+            "id: {PRIVATE_PROJ}\nname: vault\nproject: true\nprivate: true\n"
+        )),
         &[],
     );
     crate::testutil::create_deck(
@@ -5588,91 +5629,107 @@ async fn sessions_belong_to_their_project_or_assistant_deck() {
         project: project.map(str::to_owned),
         status: rumu_core::SessionStatus::Idle,
     };
-    host.sessions.lock().unwrap().extend([
-        session(
-            "01SPROJECTSESSION000000000000",
-            crate::testutil::MAIN_DECK,
-            Some(PROJECT_ID),
-        ),
-        session("01SOTHERSESSION0000000000000", OTHER, None),
+    let pub_proj = session(
+        "01SPROJECTSESSION000000000000",
+        crate::testutil::MAIN_DECK,
+        Some(PROJECT_ID),
+    );
+    let priv_proj = session(
+        "01SVAULTSESSION0000000000000",
+        crate::testutil::MAIN_DECK,
+        Some(PRIVATE_PROJ),
+    );
+    let other_sess = session("01SOTHERSESSION0000000000000", OTHER, None);
+    host.sessions
+        .lock()
+        .unwrap()
+        .extend([pub_proj.clone(), priv_proj.clone(), other_sess]);
+    host.session_trees.lock().unwrap().extend([
+        (pub_proj.id.clone(), pub_proj, vec![], vec![]),
+        (priv_proj.id.clone(), priv_proj, vec![], vec![]),
     ]);
-    // The project is mounted; the other assistant's deck is not.
+    let cx = host.cx();
+
+    // Neither project is mounted: the public project's and other assistant's
+    // sessions are visible (with project/assistant labels); the private
+    // project's session is hidden.
+    let out = plugin
+        .call_tool("list", json!({ "path": "@rumu:/sessions" }), &cx)
+        .await
+        .unwrap();
+    assert!(
+        out.content
+            .text
+            .contains("\"01SPROJECTSESSION000000000000\"  in proj"),
+        "{}",
+        out.content.text
+    );
+    assert!(
+        out.content
+            .text
+            .contains("\"01SOTHERSESSION0000000000000\"  by other"),
+        "{}",
+        out.content.text
+    );
+    assert!(
+        !out.content.text.contains("01SVAULTSESSION0000000000000"),
+        "{}",
+        out.content.text
+    );
+    let out = plugin
+        .call_tool(
+            "read",
+            json!({ "path": "@rumu:/sessions/01SPROJECTSESSION000000000000" }),
+            &cx,
+        )
+        .await
+        .unwrap();
+    assert!(!out.is_error, "{}", out.content.text);
+    assert!(
+        out.content.text.contains("\nproject: proj\n"),
+        "{}",
+        out.content.text
+    );
+    let out = plugin
+        .call_tool(
+            "read",
+            json!({ "path": "@rumu:/sessions/01SVAULTSESSION0000000000000" }),
+            &cx,
+        )
+        .await
+        .unwrap();
+    assert!(out.is_error, "{}", out.content.text);
+
+    // Mounting the private project opens its session; unmounting hides it again.
     host.state
         .lock()
         .unwrap()
         .mounts
         .push(rumu_core::CardMount::new(
-            PROJECT_ID,
-            "/cards/project",
-            true,
+            PRIVATE_PROJ,
+            "/cards/vault",
+            false,
         ));
-    let cx = host.cx();
     let out = plugin
         .call_tool("list", json!({ "path": "@rumu:/sessions" }), &cx)
         .await
         .unwrap();
     assert!(
-        out.content.text.contains("01SPROJECTSESSION000000000000"),
-        "{}",
-        out.content.text
-    );
-    assert!(
-        !out.content.text.contains("01SOTHERSESSION0000000000000"),
-        "{}",
-        out.content.text
-    );
-    let out = plugin
-        .call_tool(
-            "list",
-            json!({ "path": "@rumu:/sessions/by-assistant" }),
-            &cx,
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        out.content.text,
-        format!(
-            "@rumu:/sessions/by-assistant/{}  main (you)",
-            crate::testutil::MAIN_DECK
-        )
-    );
-
-    // Leaving the project hides its sessions; mounting the other assistant
-    // shows its own.
-    {
-        let mut state = host.state.lock().unwrap();
-        state.mounts.retain(|m| !m.project);
-        state
-            .mounts
-            .push(rumu_core::CardMount::new(OTHER, "/cards/other", false));
-    }
-    let out = plugin
-        .call_tool("list", json!({ "path": "@rumu:/sessions" }), &cx)
-        .await
-        .unwrap();
-    assert!(
-        !out.content.text.contains("01SPROJECTSESSION000000000000"),
-        "{}",
-        out.content.text
-    );
-    assert!(
-        out.content.text.contains("01SOTHERSESSION0000000000000"),
+        out.content
+            .text
+            .contains("\"01SVAULTSESSION0000000000000\"  in vault"),
         "{}",
         out.content.text
     );
     let out = plugin
         .call_tool(
-            "list",
-            json!({ "path": format!("@rumu:/sessions/by-assistant/{}", crate::testutil::MAIN_DECK) }),
+            "read",
+            json!({ "path": "@rumu:/sessions/01SVAULTSESSION0000000000000" }),
             &cx,
         )
         .await
         .unwrap();
-    assert!(
-        out.is_error && out.content.text.contains("no visible sessions"),
-        "{}",
-        out.content.text
-    );
+    assert!(!out.is_error, "{}", out.content.text);
 }
 
 /// A home with `main` and two project decks, and a registry whose first
