@@ -1,5 +1,17 @@
 <script lang="ts">
+import type { CatPose } from '../../lib/cat'
 export type { CatPose, CatState } from '../../lib/cat'
+
+/** Short-lived pose handoff across mount swaps of the same live marker (e.g.
+ * the waiting line handing off to ActivityRun on the first reasoning token). */
+interface Handoff {
+  pose: CatPose
+  vel: number
+  at: number
+  owner: symbol
+}
+const HANDOFF_WINDOW = 300
+const handoffs = new Map<string, Handoff>()
 </script>
 
 <script setup lang="ts">
@@ -18,8 +30,8 @@ import {
   greetPose,
   isAnimated,
   lerpPose,
+  phaseFor,
   poseAt,
-  type CatPose,
   type CatState,
 } from '../../lib/cat'
 import { drawItems, type CatPrim } from '../../lib/catItems'
@@ -38,6 +50,9 @@ const props = withDefaults(
     cat?: DeckCat
     /** Play a one-shot look-around entrance on mount. */
     greet?: boolean
+    /** Key shared by consecutive mounts of the same live cat so its lean
+     * continues across DOM swaps instead of snapping upright. */
+    handoff?: string
   }>(),
   { state: 'idle', size: 96, greet: false },
 )
@@ -57,7 +72,12 @@ const target = (t: number): CatPose => ({
   ...props.pose,
 })
 
-const shown = shallowRef<CatPose>(target(0))
+const owner = Symbol()
+const now0 = performance.now()
+const prevHandoff = props.handoff ? handoffs.get(props.handoff) : undefined
+const handed = prevHandoff && now0 - prevHandoff.at < HANDOFF_WINDOW && !prefersReduced() ? prevHandoff : null
+
+const shown = shallowRef<CatPose>(handed ? handed.pose : target(0))
 
 /** The loops are slow sways: drawn at this pace (ms a frame), not every
  *  display frame — they run as long as a turn does. Morphs stay smooth. */
@@ -66,11 +86,23 @@ const LOOP_FRAME = 50
 let reduced = false
 let raf = 0
 let timer = 0 // the next loop frame, waiting out LOOP_FRAME
-let since = 0 // when the current state began
-let from: CatPose | null = null // the pose the morph started at
-let fromAt = 0
+let since = handed ? now0 - phaseFor(props.state, handed.pose, handed.vel) : now0
+let from: CatPose | null = handed ? handed.pose : null
+let fromAt = handed ? now0 : 0
+let vel = handed ? handed.vel : 0
+let prevTilt = shown.value.tilt
+let prevAt = now0
 let greeting = false
 let greetAt = 0
+
+function recordHandoff(now: number): void {
+  if (!props.handoff) return
+  if (handoffs.size > 16) {
+    for (const [k, v] of handoffs) if (now - v.at > 2000) handoffs.delete(k)
+  }
+  handoffs.set(props.handoff, { pose: shown.value, vel, at: now, owner })
+}
+if (props.handoff) recordHandoff(now0)
 
 function frame(now: number): void {
   raf = 0
@@ -83,6 +115,13 @@ function frame(now: number): void {
   const p = from ? Math.min((now - fromAt) / MORPH, 1) : 1
   shown.value = from && p < 1 ? lerpPose(from, goal, easeSoft(p)) : goal
   if (p >= 1) from = null
+  const dt = now - prevAt
+  if (dt > 8) {
+    vel = (shown.value.tilt - prevTilt) / dt
+    prevTilt = shown.value.tilt
+    prevAt = now
+  }
+  recordHandoff(now)
   if (from || greeting) raf = requestAnimationFrame(frame)
   else if (isAnimated(props.state)) timer = window.setTimeout(next, LOOP_FRAME)
 }
@@ -116,7 +155,7 @@ function morph(restart: boolean): void {
     return
   }
   const now = performance.now()
-  if (restart) since = now
+  if (restart) since = now - phaseFor(props.state, shown.value, vel)
   from = shown.value
   fromAt = now
   start()
@@ -148,8 +187,8 @@ const sync = (): void => {
   if (reduced) {
     stop()
     shown.value = target(0)
-  } else if (isAnimated(props.state) && !raf && !timer) {
-    since = performance.now()
+  } else if ((from || isAnimated(props.state)) && !raf && !timer) {
+    if (!from) since = performance.now()
     start()
   }
 }
@@ -164,6 +203,9 @@ onMounted(() => {
   mq.addEventListener('change', sync)
 })
 onBeforeUnmount(() => {
+  if (props.handoff && handoffs.get(props.handoff)?.owner === owner) {
+    recordHandoff(performance.now())
+  }
   stop()
   mq?.removeEventListener('change', sync)
 })

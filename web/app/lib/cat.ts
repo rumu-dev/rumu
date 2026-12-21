@@ -49,10 +49,10 @@ const REST: CatPose = {
 
 export const POSES: Record<CatState, CatPose> = {
   idle: REST,
-  // - -; poseAt() rocks it gently side to side
-  waiting: { ...REST, earL: 0.45, earR: 0.45, open: 0, eyeY: -0.4 },
-  // eyes looking up; poseAt() has it gaze off to one side, then the other
-  thinking: { ...REST, earL: 0.9, earR: 0.9, eyeY: -3.2 },
+  // eyes open, ears up; poseAt() looks gently side to side with occasional blinks
+  waiting: { ...REST, earL: 0.45, earR: 0.45, eyeY: -0.5 },
+  // eyes shut (- -); poseAt() cocks the head side to side in thought
+  thinking: { ...REST, earL: 0.85, earR: 0.85, open: 0, eyeY: -0.6 },
   // eyes on the page, a touch low; poseAt() sets it reading along a line
   working: { ...REST, earL: 0.55, earR: 0.55, open: 0.85, eyeY: 1.0 },
   done: { ...REST, earL: 0.3, earR: 0.3, open: 0, arc: 1 },
@@ -66,7 +66,10 @@ export function lerpPose(a: CatPose, b: CatPose, t: number): CatPose {
   return out
 }
 
+const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(v, lo), hi)
 const smooth = (x: number): number => x * x * (3 - 2 * x)
+/** Inverse of `smooth(x)` for y ∈ [0, 1]. */
+const invSmooth = (y: number): number => 0.5 - Math.sin(Math.asin(clamp(1 - 2 * y, -1, 1)) / 3)
 /** C2-continuous S-curve (zero velocity and acceleration at both ends). */
 const smoother = (x: number): number => {
   const c = Math.min(Math.max(x, 0), 1)
@@ -120,7 +123,6 @@ export function greetPose(base: CatPose, t: number): { pose: CatPose; done: bool
   const bq = (eyeMs - blinkStart) / blinkDur
   const blink = bq > 0 && bq < 1 ? Math.sin(Math.PI * bq) : 0
 
-  const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(v, lo), hi)
   const awayLook = dir * 0.8
   const awayTilt = clamp(base.tilt + dir * 2.5, -4, 4)
   const awayEarL = clamp(base.earL + (dir < 0 ? 0.28 : -0.22), -1, 1)
@@ -141,16 +143,16 @@ export function greetPose(base: CatPose, t: number): { pose: CatPose; done: bool
   }
 }
 
+const WAIT_SWING = { hold: 600, move: 1400, amp: 0.55, tiltPerUnit: 5.5 } as const
+const THINK_SWING = { hold: 1800, move: 1100, amp: 1, tiltPerUnit: 7 } as const
+const READ_TIMING = { in: 400, sweep: 1700, back: 360, hold: 300, amp: 0.7, tiltPerUnit: 3 } as const
+
 /** The working read: the eyes drift along a line left to right, then snap
  * back to the next one, blinking on the way. `look` is -1…1 and `blink` 0…1
  * (1 shut). It starts from the centre at t = 0, so it picks up from a still
  * face without a jump. `t` in ms. */
 function read(t: number): { look: number; blink: number } {
-  const IN = 400
-  const SWEEP = 1700
-  const BACK = 360
-  const HOLD = 300
-  const AMP = 0.7
+  const { in: IN, sweep: SWEEP, back: BACK, hold: HOLD, amp: AMP } = READ_TIMING
   if (t < IN) return { look: -AMP * smooth(t / IN), blink: 0 }
   const p = (t - IN) % (SWEEP + BACK + HOLD)
   if (p < SWEEP) return { look: AMP * (2 * smooth(p / SWEEP) - 1), blink: 0 }
@@ -158,7 +160,7 @@ function read(t: number): { look: number; blink: number } {
   const q = (p - SWEEP) / BACK
   return {
     look: AMP * (1 - 2 * smooth(q)),
-    blink: Math.sin(Math.PI * Math.min(Math.max(1.6 * q - 0.15, 0), 1)),
+    blink: Math.sin(Math.PI * clamp(1.6 * q - 0.15, 0, 1)),
   }
 }
 
@@ -182,26 +184,63 @@ export function isAnimated(state: CatState): boolean {
   return state === 'waiting' || state === 'thinking' || state === 'working'
 }
 
-/** A state's pose `t` ms after it began. The live states move: waiting rocks
- * gently with its eyes shut until the model speaks; thinking gazes up and
- * off to each side in turn, head cocked; working reads along line after
- * line, ears ticking, while the answer streams. */
+function swingPhase(hold: number, move: number, norm: number, dir: number): number {
+  const into = move / 2
+  if (norm <= -0.99) return into + hold * 0.35
+  if (norm >= 0.99) return into + hold + move + hold * 0.35
+  const y = (norm + 1) / 2
+  return dir >= 0 ? into + hold + invSmooth(y) * move : into + 2 * hold + move + invSmooth(1 - y) * move
+}
+
+/** Starting phase (ms) into `state` that matches `from`'s current head lean
+ * and direction, so switching between live states carries on from the side it
+ * is already leaning toward instead of pulling back upright first. */
+export function phaseFor(state: CatState, from: CatPose, vel: number): number {
+  if (!isAnimated(state)) return 0
+  if (Math.abs(from.tilt) < 0.05 && Math.abs(vel) < 0.0005) return 0
+  const dir = Math.abs(vel) > 0.0005 ? Math.sign(vel) : from.tilt >= 0 ? 1 : -1
+  if (state === 'waiting') {
+    const maxTilt = WAIT_SWING.amp * WAIT_SWING.tiltPerUnit
+    return swingPhase(WAIT_SWING.hold, WAIT_SWING.move, clamp(from.tilt / maxTilt, -1, 1), dir)
+  }
+  if (state === 'thinking') {
+    const maxTilt = THINK_SWING.amp * THINK_SWING.tiltPerUnit
+    return swingPhase(THINK_SWING.hold, THINK_SWING.move, clamp(from.tilt / maxTilt, -1, 1), dir)
+  }
+  const maxTilt = READ_TIMING.amp * READ_TIMING.tiltPerUnit
+  const norm = clamp(from.tilt / maxTilt, -1, 1)
+  if (norm >= 0.95) return READ_TIMING.in + READ_TIMING.sweep * 0.92
+  if (norm <= -0.95) return READ_TIMING.in
+  return READ_TIMING.in + invSmooth((norm + 1) / 2) * READ_TIMING.sweep
+}
+
+/** A state's pose `t` ms after it began. The live states move: waiting glances
+ * softly side to side with occasional blinks; thinking shuts its eyes and cocks
+ * its head in turn; working reads along line after line while tools run. */
 export function poseAt(state: CatState, t: number): CatPose {
   const p = POSES[state]
   if (state === 'waiting') {
-    const g = swing(t, 500, 1300, 0.6)
-    return { ...p, look: g, tilt: g * 5, earSway: sway(t, 1800, 0.5) }
-  }
-  if (state === 'thinking') {
-    const g = swing(t, 1800, 1100, 1)
+    const g = swing(t, WAIT_SWING.hold, WAIT_SWING.move, WAIT_SWING.amp)
+    const bp = (t + 1200) % 3600
+    const blink = bp < 160 ? Math.sin((Math.PI * bp) / 160) : 0
     return {
       ...p,
-      look: 0.65 * g,
-      tilt: 7 * g,
+      open: p.open * (1 - blink),
+      look: g,
+      tilt: g * WAIT_SWING.tiltPerUnit,
+      earSway: sway(t, 3600, 0.32),
+    }
+  }
+  if (state === 'thinking') {
+    const g = swing(t, THINK_SWING.hold, THINK_SWING.move, THINK_SWING.amp)
+    return {
+      ...p,
+      look: 0.55 * g,
+      tilt: g * THINK_SWING.tiltPerUnit,
       // the head cocks: the ear on the side it leans to drops
       earL: p.earL + 1.1 * Math.min(g, 0),
       earR: p.earR - 1.1 * Math.max(g, 0),
-      earSway: sway(t, 2400, 0.3),
+      earSway: sway(t, 4200, 0.25),
     }
   }
   if (state !== 'working') return p
@@ -209,11 +248,11 @@ export function poseAt(state: CatState, t: number): CatPose {
   return {
     ...p,
     look: g,
-    tilt: g * 3,
+    tilt: g * READ_TIMING.tiltPerUnit,
     open: p.open * (1 - blink),
     earL: p.earL - 0.3 * g,
     earR: p.earR + 0.3 * g,
-    earSway: sway(t, 900, 1),
+    earSway: sway(t, 1800, 0.72),
   }
 }
 
