@@ -19,7 +19,7 @@ use process_wrap::tokio::JobObject;
 use process_wrap::tokio::ProcessSession;
 use process_wrap::tokio::{ChildWrapper, CommandWrap};
 use rumu_core::{IoError, Utf8TypedPathBuf, Utf8UnixPath};
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::process::Command;
 
 /// A workspace backend failure.
@@ -205,13 +205,29 @@ impl Drop for ProcessTree {
     }
 }
 
+/// Feed `input` to a child's stdin and close it. Write errors (e.g. the child
+/// exited early before draining stdin, such as a failed `ssh` connection) are
+/// ignored so the caller sees the child's own stderr and exit status instead
+/// of `BrokenPipe`.
+async fn write_stdin<W>(mut stdin: W, input: String)
+where
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let _ = stdin.write_all(input.as_bytes()).await;
+    let _ = stdin.shutdown().await;
+}
+
 /// Pump a spawned child's stdout/stderr through `on_chunk` and aggregate them
 /// until the shell exits and the pipes close, or [`DRAIN_AFTER_EXIT`] after
 /// the exit when something it started still holds them.
 async fn collect_stream(
     tree: &mut ProcessTree,
+    stdin_input: String,
     on_chunk: &mut (dyn for<'a> FnMut(&'a str) + Send),
 ) -> Result<(Vec<u8>, Vec<u8>, i32)> {
+    if let Some(stdin) = tree.child.stdin().take() {
+        tokio::spawn(write_stdin(stdin, stdin_input));
+    }
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     if let Some(out) = tree.child.stdout().take() {
         tokio::spawn(read_pipe(out, false, tx.clone()));
@@ -404,7 +420,7 @@ impl Backend for LocalBackend {
         script: &str,
         on_chunk: &mut (dyn for<'a> FnMut(&'a str) + Send),
     ) -> Result<ExecOutput> {
-        let script = format!("{EXEC_PRELUDE}{script}");
+        let payload = format!("{EXEC_PRELUDE}{script}");
         let shell = local_shell().ok_or_else(|| {
             IoError::new(
                 "finding",
@@ -418,9 +434,9 @@ impl Backend for LocalBackend {
         let mut command = Command::new(shell);
         command
             .arg("-c")
-            .arg(&script)
+            .arg(stdin_exec_wrapper(shell))
             .current_dir(&self.root)
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut tree = ProcessTree::spawn(command).map_err(|source| {
@@ -430,7 +446,7 @@ impl Backend for LocalBackend {
                 source,
             )
         })?;
-        let (stdout, stderr, code) = collect_stream(&mut tree, on_chunk).await?;
+        let (stdout, stderr, code) = collect_stream(&mut tree, payload, on_chunk).await?;
         let mut combined = String::from_utf8_lossy(&stdout).into_owned();
         let stderr = String::from_utf8_lossy(&stderr);
         if !stderr.trim().is_empty() {
@@ -557,15 +573,44 @@ fn remote_failure(
 /// so a background task shows nothing for minutes.
 const EXEC_PRELUDE: &str = "exec 2>&1\nexport PYTHONUNBUFFERED=1\n";
 
-/// `bash -c <quoted script>` — the script rides as one argv element, quoted
-/// whole, so the remote default shell only ever sees our single-quoted string.
-/// It starts in the workspace root (ssh lands in the login directory).
-pub(crate) fn remote_exec_cmd(root: &Utf8UnixPath, script: &str) -> String {
-    let script = format!(
+/// Shell snippet that reads the real script from stdin, redirects stdin to
+/// `/dev/null` (so commands inside the script cannot consume it), clears the
+/// temporary variable, and evaluates the script. Keeping the script out of
+/// `argv` prevents `pkill -f` / `pgrep -f` on Linux from matching the shell's
+/// own command line, and avoids the 128 KiB single-argv limit.
+const BASH_STDIN_EXEC: &str =
+    r#"IFS= read -r -d "" __s || :; exec </dev/null; eval "unset __s; $__s""#;
+
+/// POSIX `sh` fallback when `bash` is unavailable (`read -d` is a bashism).
+#[cfg(unix)]
+const SH_STDIN_EXEC: &str =
+    r#"__s=$(cat; printf .); __s=${__s%.}; exec </dev/null; eval "unset __s; $__s""#;
+
+fn stdin_exec_wrapper(shell: &Path) -> &'static str {
+    #[cfg(unix)]
+    if shell == Path::new("sh") {
+        return SH_STDIN_EXEC;
+    }
+    #[cfg(not(unix))]
+    let _ = shell;
+    BASH_STDIN_EXEC
+}
+
+/// Remote command that runs a bash script delivered on stdin. Keeping both
+/// the script and the workspace path out of `argv` prevents `pkill -f` /
+/// `pgrep -f` from matching either the local `ssh` process or the remote
+/// shell, and avoids the single-argv length limit on both sides.
+pub(crate) fn remote_exec_cmd() -> String {
+    format!("bash -c {}", sh_quote(BASH_STDIN_EXEC))
+}
+
+/// The stdin payload for [`remote_exec_cmd`]: prelude, `cd` into the
+/// workspace root (ssh lands in the login directory), then the script.
+pub(crate) fn remote_exec_script(root: &Utf8UnixPath, script: &str) -> String {
+    format!(
         "{EXEC_PRELUDE}cd {} || exit 1\n{script}",
         sh_quote(root.as_str())
-    );
-    format!("bash -c {}", sh_quote(&script))
+    )
 }
 
 /// A path for the ssh backend, which speaks POSIX: a Windows path reaching
@@ -619,7 +664,6 @@ impl Backend for SshBackend {
 
     async fn write_bytes(&self, abs: &Utf8TypedPathBuf, bytes: &[u8]) -> Result<()> {
         let abs = posix(abs)?;
-        use tokio::io::AsyncWriteExt;
         let mut child = self
             .command(&remote_write_cmd(abs))
             .stdin(Stdio::piped())
@@ -681,12 +725,16 @@ impl Backend for SshBackend {
         on_chunk: &mut (dyn for<'a> FnMut(&'a str) + Send),
     ) -> Result<ExecOutput> {
         let root = posix(&self.root)?;
-        let mut command = self.command(&remote_exec_cmd(root, script));
-        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let payload = remote_exec_script(root, script);
+        let mut command = self.command(&remote_exec_cmd());
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         let mut tree = ProcessTree::spawn(command).map_err(|source| {
             IoError::new("spawning", format!("ssh exec on {}", self.host), source)
         })?;
-        let (stdout, stderr, code) = collect_stream(&mut tree, on_chunk).await?;
+        let (stdout, stderr, code) = collect_stream(&mut tree, payload, on_chunk).await?;
         // stderr of the local ssh process itself (not the remote command)
         // rides along after the combined stream.
         let mut combined = String::from_utf8_lossy(&stdout).into_owned();
@@ -846,16 +894,64 @@ mod tests {
         );
         assert!(!dir.path().join("gone").exists());
 
-        // The exec script starts in the root, with stderr merged in order.
+        // The exec script starts in the root, with stderr merged in order,
+        // and neither the script nor the root path appears in the remote argv.
         std::fs::write(dir.path().join("marker"), "here\n").unwrap();
-        let out = sh(
-            &remote_exec_cmd(
-                Utf8UnixPath::new(root),
-                "echo 'out'; echo err >&2; cat marker",
-            ),
-            b"",
+        let cmd = remote_exec_cmd();
+        assert!(!cmd.contains(root), "{cmd}");
+        assert!(!cmd.contains("marker"), "{cmd}");
+        let payload = remote_exec_script(
+            Utf8UnixPath::new(root),
+            "echo 'out'; echo err >&2; cat marker",
         );
+        let out = sh(&cmd, payload.as_bytes());
         assert_eq!(String::from_utf8_lossy(&out.stdout), "out\nerr\nhere\n");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn exec_keeps_script_out_of_argv_and_stdin_null() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = LocalBackend {
+            root: dir.path().to_owned(),
+        };
+
+        // Neither `pgrep -f` (including piped subshells) nor `pkill -f`
+        // should match the wrapper shell running the script.
+        let marker = "rumu_no_self_match_sentinel_9f3a7c";
+        let out = backend
+            .exec(
+                &format!(
+                    "pgrep -af {marker} && echo FOUND_PGREP\n\
+                     pgrep -af {marker} | while read -r line; do echo \"FOUND_PIPE:$line\"; done\n\
+                     pkill -STOP -f {marker} || true\n\
+                     echo survived"
+                ),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.code, 0, "{}", out.combined);
+        assert_eq!(out.combined, "survived\n");
+
+        // Stdin is redirected to /dev/null before the script runs, so a
+        // command reading stdin cannot swallow the rest of the script, and
+        // the temporary variable is cleared.
+        let out = backend
+            .exec("cat\necho \"var=${__s-UNSET}\"", &mut |_| {})
+            .await
+            .unwrap();
+        assert_eq!(out.code, 0, "{}", out.combined);
+        assert_eq!(out.combined, "var=UNSET\n");
+
+        // Scripts larger than Linux's 128 KiB MAX_ARG_STRLEN still run.
+        let big = format!(
+            "echo start\n{}echo end\n",
+            format!("# {}\n", "x".repeat(1000)).repeat(160)
+        );
+        let out = backend.exec(&big, &mut |_| {}).await.unwrap();
+        assert_eq!(out.code, 0, "{}", out.combined);
+        assert_eq!(out.combined, "start\nend\n");
     }
 
     #[test]
