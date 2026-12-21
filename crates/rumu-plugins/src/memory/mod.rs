@@ -21,13 +21,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Result;
 use async_trait::async_trait;
-use rumu_cards::cards::{Loaded, default_mount_point};
+use rumu_cards::cards::Loaded;
 use rumu_cards::catalog::{self, CatalogNote};
 use rumu_cards::deck::Action;
 use rumu_cards::{Cards, Decks, card, usage};
 use rumu_core::{
-    CardMount, Content, Cx, Decision, Event, HookOutput, HookSpec, Manifest, NodeBody, PathState,
-    Plugin, RUMU_WORKSPACE, Role, Structured, Workspaces,
+    Content, Cx, Decision, Event, HookOutput, HookSpec, Manifest, NodeBody, Plugin, RUMU_WORKSPACE,
+    Role, Structured,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -91,20 +91,11 @@ impl Structured for AssistantIntro {
 /// The memory plugin. Card content is read from disk on demand.
 pub struct MemoryPlugin {
     decks: Decks,
-    workspaces: Workspaces,
 }
 
 impl MemoryPlugin {
     pub fn new(decks: Decks) -> Self {
-        Self {
-            decks,
-            workspaces: Workspaces::default(),
-        }
-    }
-
-    pub fn with_workspaces(mut self, workspaces: Workspaces) -> Self {
-        self.workspaces = workspaces;
-        self
+        Self { decks }
     }
 
     /// The mounted card space of the branch.
@@ -507,13 +498,14 @@ the catalog lists the cards.",
         Ok(out)
     }
 
-    /// The `recall` hook: first checks whether an unassigned session's prompt
-    /// mentions a path inside a non-private project workspace and auto-enters
-    /// that project; then, when a `recall` role model is configured, asks it to
+    /// The `recall` hook: when a `recall` role model is configured, asks it to
     /// pick up to [`RECALL_LIMIT`] relevant cards from the mounted decks'
     /// `path: description` list and imports them as notes until
     /// [`RECALL_BUDGET`] is spent.
     async fn recall(&self, event: &Event, cx: &Cx) -> Result<HookOutput> {
+        if !cx.has_role(Role::Recall) {
+            return Ok(HookOutput::default());
+        }
         let Some(text) = event.fields.text.as_deref().map(str::trim) else {
             return Ok(HookOutput::default());
         };
@@ -521,17 +513,7 @@ the catalog lists the cards.",
             return Ok(HookOutput::default());
         }
         let state = cx.state()?;
-        let mut out = HookOutput::default();
-        let mut mounts = state.mounts.clone();
-        if let Some((mount, effects)) = self.maybe_auto_project(text, &state, cx)? {
-            mounts.retain(|m| m.at != mount.at);
-            mounts.push(mount);
-            out.effects.extend(effects);
-        }
-        if !cx.has_role(Role::Recall) {
-            return Ok(out);
-        }
-        let cards = Cards::new(&self.decks, &mounts);
+        let cards = Cards::new(&self.decks, &state.mounts);
         let all = cards.all()?;
         // Stable, display-path-ordered manifest of non-pinned live cards so
         // the selector's system prompt hits prefix cache across turns.
@@ -548,21 +530,22 @@ the catalog lists the cards.",
             by_path.insert(display, loaded);
         }
         if by_path.is_empty() {
-            return Ok(out);
+            return Ok(HookOutput::default());
         }
 
         let system = selector_system(&by_path);
         let nodes = cx.path()?;
         let prompt = selector_prompt(text, last_reply_tail(&nodes));
         let Some(reply) = cx.complete_role(Role::Recall, &system, &prompt).await? else {
-            return Ok(out);
+            return Ok(HookOutput::default());
         };
         let selected = parse_selected(&reply);
         if selected.is_empty() {
-            return Ok(out);
+            return Ok(HookOutput::default());
         }
 
         let uses = usage::uses_on_path(&nodes);
+        let mut out = HookOutput::default();
         let mut budget = RECALL_BUDGET;
         let mut seen = BTreeSet::new();
         for raw in selected {
@@ -599,135 +582,6 @@ the catalog lists the cards.",
         }
         Ok(out)
     }
-
-    /// If the branch has no project and auto-attachment is not disabled, scan
-    /// `text` for local paths matching a unique non-private project workspace
-    /// root and return its auto-mount plus note effects.
-    fn maybe_auto_project(
-        &self,
-        text: &str,
-        state: &PathState,
-        cx: &Cx,
-    ) -> Result<Option<(CardMount, Vec<Content>)>> {
-        if state.project().is_some() || state.auto_project_disabled {
-            return Ok(None);
-        }
-        let mut matched: Option<(String, String)> = None;
-        for candidate in extract_local_paths(text) {
-            let Some(pid) = self
-                .workspaces
-                .find_project_by_path(&candidate, None, |id| {
-                    self.decks
-                        .get(id)
-                        .is_some_and(|d| d.project() && !d.private())
-                })
-            else {
-                continue;
-            };
-            match &matched {
-                None => matched = Some((pid, candidate)),
-                Some((prev, _)) if prev == &pid => {}
-                // Prompt references paths from multiple distinct projects: don't guess.
-                Some(_) => return Ok(None),
-            }
-        }
-        let Some((pid, matched_path)) = matched else {
-            return Ok(None);
-        };
-        let Some(deck) = self.decks.get(&pid) else {
-            return Ok(None);
-        };
-        let at = state
-            .mounts
-            .iter()
-            .find(|m| m.deck == pid)
-            .map(|m| m.at.clone())
-            .unwrap_or_else(|| default_mount_point(&deck.meta.name, "project", &state.mounts));
-        let mount = CardMount::auto_project(pid, &at);
-        let workspaces = self.workspaces.project(deck.id());
-        let ws_note = if workspaces.is_empty() {
-            String::new()
-        } else {
-            let list = workspaces
-                .iter()
-                .map(|w| format!("`{}` ({} {})", w.name, w.label(), w.root))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!(
-                " Its workspaces: {list}. Default workspace is now `{}`.",
-                workspaces[0].name
-            )
-        };
-        let mut note_text = format!(
-            "Auto-entered project `{}` from path `{matched_path}`, mounted at \
-             `{RUMU_WORKSPACE}:{at}`.{ws_note}",
-            deck.meta.name
-        );
-        let mut effects = Vec::new();
-        let intro_seen = !cx.index()?.all::<AssistantIntro>().is_empty();
-        if intro_seen {
-            let point = at.trim_start_matches("/cards/");
-            let pinned = deck.pinned().unwrap_or_default();
-            if !pinned.is_empty() {
-                note_text.push_str("\nPinned cards:\n");
-                for c in &pinned {
-                    note_text.push_str(&format!("## {point}/{}\n{}\n", c.path, c.body.trim_end()));
-                    effects.push(Content::marker(&usage::CardImport {
-                        deck: deck.id().to_owned(),
-                        path: c.path.clone(),
-                        rev: c.revision.clone(),
-                    }));
-                }
-            }
-        }
-        let mut all_effects = vec![Content::note_with(note_text, &mount)];
-        all_effects.extend(effects);
-        Ok(Some((mount, all_effects)))
-    }
-}
-
-/// Extract local absolute or `~/…` path-like tokens from free text, expanding
-/// `~` to `$HOME`.
-fn extract_local_paths(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for raw in text.split_whitespace() {
-        let trimmed = raw.trim_matches(|c: char| {
-            matches!(
-                c,
-                '`' | '"'
-                    | '\''
-                    | '('
-                    | ')'
-                    | '['
-                    | ']'
-                    | '{'
-                    | '}'
-                    | '<'
-                    | '>'
-                    | ','
-                    | ';'
-                    | '。'
-                    | '，'
-                    | '、'
-                    | '（'
-                    | '）'
-                    | '「'
-                    | '」'
-                    | '《'
-                    | '》'
-                    | ':'
-            )
-        });
-        if trimmed.len() < 2 {
-            continue;
-        }
-        if trimmed.starts_with("~/") {
-            out.push(crate::workspaces::expand_tilde(trimmed));
-        } else if trimmed.starts_with('/') && !trimmed.starts_with("//") {
-            out.push(trimmed.to_owned());
-        }
-    }
-    out
 }
 
 /// The selector's system prompt: instructions + every eligible mounted card's

@@ -78,7 +78,7 @@ impl PluginSet {
     ) -> Self {
         let external = ExternalPlugins::new(home);
         let builtins: Vec<Arc<dyn Plugin>> = vec![
-            Arc::new(MemoryPlugin::new(decks.clone()).with_workspaces(workspaces.clone())),
+            Arc::new(MemoryPlugin::new(decks.clone())),
             Arc::new(
                 WorkspacePlugin::new(home, decks.clone(), workspaces)
                     .with_mcp(mcp.clone())
