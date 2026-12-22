@@ -177,6 +177,8 @@ export interface TimelineGroup {
   assistants: Node[]
   /** Last assistant node that is a safe fork point, if any. */
   safeNode: Node | null
+  /** True when this group owns the running turn (the frontier). */
+  live?: boolean
   /** The oldest-loaded window start (`state.seams`) inside this turn: the
    *  group's render key while the rest of the turn loads above it; and how
    *  many items come before it, what item keys count from. */
@@ -367,10 +369,13 @@ export function buildTimeline(nodes: Node[], calls: CallsOnPath, branch: BranchI
   // A compaction closes the group above it just like a user message does.
   // Automatic and overflow compactions resume below the line. A manual
   // one ends its turn there, but a later wake or retry can still follow it.
+  // While a new prompt has not yet landed its user node (or a manual
+  // compaction is running), leave the previous turn's group quiet.
   const delta = branch ? state.deltas[branch] : undefined
   const compacting = branch ? state.compacting[branch] : undefined
+  const pending = branch ? state.pendingTurn[branch] : undefined
   let live: TimelineGroup | null = null
-  if (branch && state.busy[branch] && !compacting) {
+  if (branch && state.busy[branch] && !compacting && !pending) {
     const last = out.at(-1)
     if (last?.kind === 'group') live = last
     else if (
@@ -382,6 +387,7 @@ export function buildTimeline(nodes: Node[], calls: CallsOnPath, branch: BranchI
       out.push(live)
     }
   }
+  if (live) live.live = true
   // Notes queued for this turn belong inside its group.
   if (live && ctx.length) {
     markSeam(live)

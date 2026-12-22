@@ -107,9 +107,11 @@ export function syncLive(tree: SessionTreeResult): void {
       state.compacting[id] = { since: Date.now() - elapsed, before, tokens }
     } else delete state.compacting[id]
     if (!live) {
+      delete state.pendingTurn[id]
       delete state.deltas[id]
       continue
     }
+    if (live.seq) delete state.pendingTurn[id]
     const prev = state.deltas[id]
     // A buffer that saw its whole stream and is ahead of the snapshot stays.
     if (prev && !prev.early && prev.seq >= live.seq) continue

@@ -158,12 +158,18 @@ function onNodeAppended(p: NodeAppendedPush): void {
   }
   // A queued steering prompt is no longer pending once its user node lands.
   if (node.body.type === 'user') {
+    if (state.pendingTurn[branch] === 'prompt') delete state.pendingTurn[branch]
     const queued = state.queuedPrompts[branch]
     if (queued?.length) {
       const i = queued.findIndex((q) => q.id === node.id)
       if (i >= 0) queued.splice(i, 1)
       if (!queued.length) delete state.queuedPrompts[branch]
     }
+  } else if (
+    (node.body.type === 'assistant' || node.body.type === 'tool_result') &&
+    state.pendingTurn[branch] === 'prompt'
+  ) {
+    delete state.pendingTurn[branch]
   }
 }
 
@@ -177,6 +183,7 @@ function onPromptQueued(p: PromptQueuedPush): void {
 function onLlmDelta(p: LlmDeltaPush): void {
   // The attempt is live again; its retry notice stops applying.
   delete state.retrying[p.branch]
+  if (state.pendingTurn[p.branch] === 'prompt') delete state.pendingTurn[p.branch]
   applyDelta(p)
 }
 
@@ -244,10 +251,13 @@ function onSessionDeleted(p: SessionDeletedPush): void {
 function onTurnStarted(p: TurnPush): void {
   state.busy[p.branch] = true
   delete state.retrying[p.branch]
+  if (p.reason === 'prompt' || p.reason === 'compact') state.pendingTurn[p.branch] = p.reason
+  else delete state.pendingTurn[p.branch]
 }
 
 function onTurnDone(p: TurnPush): void {
   state.busy[p.branch] = false
+  delete state.pendingTurn[p.branch]
   // what the turn left queued was written or taken back (a stop, maybe in
   // another tab)
   delete state.queuedPrompts[p.branch]
@@ -258,6 +268,7 @@ function onTurnDone(p: TurnPush): void {
 
 function onTurnError(p: TurnErrorPush): void {
   state.busy[p.branch] = false
+  delete state.pendingTurn[p.branch]
   delete state.queuedPrompts[p.branch]
   delete state.deltas[p.branch]
   delete state.retrying[p.branch]

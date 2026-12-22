@@ -76,8 +76,15 @@ const props = defineProps<{
 const view = useBranchView()
 const { timeline, busy: branchBusy, owed: owedReply } = view
 /** The branch runs a turn, and its end is what this view shows (the main
- *  line shown short of its end shows nothing live). */
-const isBusy = computed(() => branchBusy.value && (view.sub || !hasLater.value))
+ *  line shown short of its end shows nothing live). A prompt whose user node
+ *  has not landed yet stays quiet so the previous reply does not take the
+ *  live marker or blank tail. */
+const isBusy = computed(
+  () =>
+    branchBusy.value &&
+    (view.sub || !hasLater.value) &&
+    (!view.branch.value || !state.pendingTurn[view.branch.value] || !!state.compacting[view.branch.value]),
+)
 
 /**
  * Render keys. A group is keyed by the entry before it, not by its nodes:
@@ -746,7 +753,7 @@ function promptOf(i: number): Node | null {
  *  variants exist to switch back to (a regenerated reply that failed or
  *  stopped before producing a body). */
 const trailingPrompt = computed<Node | null>(() => {
-  if (view.sub || isBusy.value || hasLater.value) return null
+  if (view.sub || branchBusy.value || hasLater.value) return null
   for (let i = timeline.value.length - 1; i >= 0; i--) {
     const e = timeline.value[i]!
     if (e.kind === 'group') return null
@@ -861,7 +868,7 @@ function jumpTo(i: number, smooth = true): void {
                 v-else-if="entry.kind === 'group'"
                 :group="entry"
                 :prompt="promptOf(i)"
-                :live="isBusy && i === timeline.length - 1"
+                :live="isBusy && !!entry.live"
               />
               <ContextPills v-else-if="entry.kind === 'context'" :nodes="entry.nodes" />
               <CompactionRow v-else-if="entry.kind === 'compaction'" :node="entry.node" />

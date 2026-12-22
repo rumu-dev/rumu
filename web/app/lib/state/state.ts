@@ -192,6 +192,10 @@ const initial = {
   deltas: {} as Record<BranchId, DeltaBuffer>,
   /** Agent-loop-running flag keyed by branch (turn.started .. turn.done/error). */
   busy: {} as Record<BranchId, boolean>,
+  /** Turns started (or just requested) that must not mark the previous reply
+   *  live: `'prompt'` until its `user` node lands, `'compact'` for a manual
+   *  compaction (shown only by its own line). */
+  pendingTurn: {} as Record<BranchId, 'prompt' | 'compact'>,
   /** Prompts accepted while a branch was busy, until their user node lands. */
   queuedPrompts: {} as Record<BranchId, { id: NodeId; text: string }[]>,
   /** Pending automatic retry of the model call, keyed by branch; cleared by

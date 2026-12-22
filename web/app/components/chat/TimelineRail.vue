@@ -299,7 +299,9 @@ function measure(animate = true): void {
   // the head: the running turn's node
   const tail = timeline.value.at(-1)
   const gEl =
-    tail?.kind === 'group' || tail?.kind === 'compacting' ? wraps.get(timeline.value.length - 1) : null
+    (tail?.kind === 'group' && tail.live) || tail?.kind === 'compacting'
+      ? wraps.get(timeline.value.length - 1)
+      : null
   headV.value =
     isBusy.value && !props.later && gEl
       ? Math.min(hi, Math.max(lo, virt(base + gEl.offsetTop + NODE_Y.group)))

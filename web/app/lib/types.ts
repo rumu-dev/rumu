@@ -509,7 +509,7 @@ export interface TaskProgressPush {
 export interface TurnPush {
   branch: BranchId
   /** Why the turn started. */
-  reason?: 'prompt' | 'regenerate' | 'retry' | 'wake'
+  reason?: 'prompt' | 'regenerate' | 'retry' | 'wake' | 'compact'
   /** Posting plugins, for wake turns. */
   sources?: string[]
 }

@@ -362,8 +362,10 @@ export function closeSession(): void {
   state.pathState = null
   state.deltas = {}
   state.busy = {}
+  state.pendingTurn = {}
   state.queuedPrompts = {}
   state.retrying = {}
+  state.compacting = {}
   state.toolProgress = {}
   state.tasks = {}
   state.taskDetail = null
@@ -560,7 +562,11 @@ export async function sendPrompt(
   if (state.sessionId) keepTab(state.sessionId)
   // a prompt lands at the end: show it
   if (branch === state.mainBranch && state.lineEnd) await goToEnd()
-  state.busy[branch] = true
+  const wasBusy = !!state.busy[branch]
+  if (!wasBusy) {
+    state.busy[branch] = true
+    state.pendingTurn[branch] = 'prompt'
+  }
   try {
     const params: Record<string, unknown> = { branch, text, ...choice }
     if (attachments.length) params.attachments = attachments
@@ -569,7 +575,10 @@ export async function sendPrompt(
     else delete models.pending[branch]
     return true
   } catch (err) {
-    state.busy[branch] = false
+    if (!wasBusy) {
+      state.busy[branch] = false
+      delete state.pendingTurn[branch]
+    }
     toast('error', t('errors.prompt'), (err as Error).message)
     return false
   }
@@ -690,11 +699,13 @@ function putBack(node: Node): void {
 export async function compactBranch(focus: string, branch = state.mainBranch): Promise<boolean> {
   if (!branch) return false
   state.busy[branch] = true
+  state.pendingTurn[branch] = 'compact'
   try {
     await rumu.request('branch.compact', focus ? { branch, focus } : { branch })
     return true
   } catch (err) {
     state.busy[branch] = false
+    delete state.pendingTurn[branch]
     toast('error', t('errors.compact'), (err as Error).message)
     return false
   }
