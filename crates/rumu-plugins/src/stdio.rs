@@ -64,11 +64,16 @@ use tracing::{info, warn};
 use crate::Result;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a plugin gets to exit on its own after `shutdown` before it is
+/// killed.
+const GRACEFUL_SHUTDOWN: Duration = Duration::from_secs(2);
 /// The rumu version `initialize` tells plugins, and their `rumu`
 /// requirement is checked against.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Stderr lines kept for the message of a failed start or an exit.
 const STDERR_TAIL: usize = 20;
+/// Stderr lines kept in memory for the Settings UI live log viewer.
+const STDERR_LOG_TAIL: usize = 50;
 
 /// A failure of the external-plugin transport or of its host-service
 /// protocol.
@@ -188,6 +193,18 @@ pub enum StdioError {
     #[error("host/emit is missing `event`")]
     MissingEvent,
 
+    /// `host/invoke` is missing its tool name.
+    #[error("host/invoke is missing `tool`")]
+    MissingTool,
+
+    /// `host/decide` received an unsupported or malformed request.
+    #[error("invalid `host/decide` request: {reason}")]
+    InvalidDecide { reason: String },
+
+    /// `host/has_role` or `host/complete_role` is missing or has an invalid role.
+    #[error("invalid `role` (expected `title`, `compact` or `recall`)")]
+    InvalidRole,
+
     /// A host method is not implemented.
     #[error("unknown host method `{method}`")]
     UnknownHostMethod { method: String },
@@ -223,8 +240,9 @@ struct Inner {
     inbox: Mutex<Option<Arc<dyn Inbox>>>,
     /// The last lines of the process's stderr.
     stderr: Mutex<VecDeque<String>>,
-    /// Asks the waiter task to kill the process.
-    kill: Mutex<Option<oneshot::Sender<()>>>,
+    /// Asks the waiter task to stop the process (`true`: wait briefly after
+    /// `shutdown` before killing; `false`: kill at once).
+    kill: Mutex<Option<oneshot::Sender<bool>>>,
     /// How the process ended, once it has.
     exit: watch::Sender<Option<String>>,
 }
@@ -249,10 +267,26 @@ impl StdioPlugin {
         cwd: &Path,
         settings: &serde_json::Map<String, Value>,
     ) -> StdioResult<Self> {
+        Self::spawn_with_data_dir(name, argv, cwd, settings, None).await
+    }
+
+    /// Spawn the child, optionally providing a dedicated persistent `data_dir`
+    /// (created if needed and passed to `initialize` as `data_dir`).
+    pub async fn spawn_with_data_dir(
+        name: &str,
+        argv: &[String],
+        cwd: &Path,
+        settings: &serde_json::Map<String, Value>,
+        data_dir: Option<&Path>,
+    ) -> StdioResult<Self> {
         if argv.is_empty() {
             return Err(StdioError::EmptyArgv {
                 name: name.to_owned(),
             });
+        }
+        if let Some(dir) = data_dir {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| StdioError::Io(IoError::at("creating plugin data dir", dir)(e)))?;
         }
         let mut child = Command::new(&argv[0])
             .args(&argv[1..])
@@ -302,10 +336,16 @@ impl StdioPlugin {
         tokio::spawn(reader_task(inner.clone(), stdout));
         tokio::spawn(waiter_task(inner.clone(), child, killed, stderr));
 
+        let data_dir_str = data_dir.unwrap_or(cwd).to_string_lossy().into_owned();
         let initialized = request(
             &inner,
             "initialize",
-            json!({ "host": "rumu", "version": VERSION, "settings": settings }),
+            json!({
+                "host": "rumu",
+                "version": VERSION,
+                "settings": settings,
+                "data_dir": data_dir_str,
+            }),
         )
         .await;
         let result = match initialized {
@@ -317,7 +357,7 @@ impl StdioPlugin {
                 let _ =
                     tokio::time::timeout(Duration::from_secs(1), exit.wait_for(Option::is_some))
                         .await;
-                kill_child(&inner);
+                kill_child(&inner, false);
                 return Err(StdioError::Initialize {
                     name: name.to_owned(),
                     source: Box::new(source),
@@ -335,7 +375,7 @@ impl StdioPlugin {
             let meets = semver::VersionReq::parse(wants)
                 .is_ok_and(|req| req.matches(&semver::Version::parse(VERSION).expect("semver")));
             if !meets {
-                kill_child(&inner);
+                kill_child(&inner, false);
                 return Err(StdioError::Version {
                     name: name.to_owned(),
                     wants: wants.clone(),
@@ -348,6 +388,11 @@ impl StdioPlugin {
         *inner.manifest.write().unwrap() = manifest;
         *inner.extras.write().unwrap() = extras;
         Ok(Self { inner })
+    }
+
+    /// Recent stderr lines written by this plugin process.
+    pub fn logs(&self) -> Vec<String> {
+        self.inner.stderr.lock().unwrap().iter().cloned().collect()
     }
 
     /// What `initialize` answered besides the manifest.
@@ -421,14 +466,14 @@ impl Drop for CtxGuard<'_> {
 }
 
 impl StdioPlugin {
-    /// Stop the process: a `shutdown` notification, then a kill. Requests
-    /// in flight fail.
+    /// Stop the process: a `shutdown` notification, then a graceful wait
+    /// before killing. Requests in flight fail.
     pub fn shutdown(&self) {
         if let Ok(line) = serde_json::to_string(&json!({ "jsonrpc": "2.0", "method": "shutdown" }))
         {
             let _ = self.inner.writer.try_send(line);
         }
-        kill_child(&self.inner);
+        kill_child(&self.inner, true);
     }
 
     /// Wait until the process has ended; how it ended, with the tail of its
@@ -449,9 +494,9 @@ impl Drop for StdioPlugin {
     }
 }
 
-fn kill_child(inner: &Inner) {
+fn kill_child(inner: &Inner, graceful: bool) {
     if let Some(kill) = inner.kill.lock().unwrap().take() {
-        let _ = kill.send(());
+        let _ = kill.send(graceful);
     }
 }
 
@@ -461,24 +506,35 @@ fn stderr_suffix(inner: &Inner) -> String {
     if tail.is_empty() {
         return String::new();
     }
-    let lines: Vec<&str> = tail.iter().map(String::as_str).collect();
+    let skip = tail.len().saturating_sub(STDERR_TAIL);
+    let lines: Vec<&str> = tail.iter().skip(skip).map(String::as_str).collect();
     format!("\n{}", lines.join("\n"))
 }
 
-/// Own the child: kill it when asked (or when the plugin is gone), and
-/// record how it ended — after its last stderr lines are in (bounded: a
-/// grandchild may hold the pipe open).
+/// Own the child: stop it when asked (giving `shutdown` a brief window to
+/// exit cleanly before killing), and record how it ended — after its last
+/// stderr lines are in (bounded: a grandchild may hold the pipe open).
 async fn waiter_task(
     inner: Arc<Inner>,
     mut child: Child,
-    killed: oneshot::Receiver<()>,
+    killed: oneshot::Receiver<bool>,
     stderr: tokio::task::JoinHandle<()>,
 ) {
     let status = tokio::select! {
         status = child.wait() => status,
-        _ = killed => {
-            let _ = child.start_kill();
-            child.wait().await
+        graceful = killed => {
+            if graceful.unwrap_or(false) {
+                match tokio::time::timeout(GRACEFUL_SHUTDOWN, child.wait()).await {
+                    Ok(status) => status,
+                    Err(_) => {
+                        let _ = child.start_kill();
+                        child.wait().await
+                    }
+                }
+            } else {
+                let _ = child.start_kill();
+                child.wait().await
+            }
         }
     };
     let how = match status {
@@ -512,7 +568,7 @@ async fn stderr_task(inner: Arc<Inner>, stderr: tokio::process::ChildStderr) {
     while let Ok(Some(line)) = lines.next_line().await {
         info!(plugin = %inner.name, "{line}");
         let mut tail = inner.stderr.lock().unwrap();
-        if tail.len() == STDERR_TAIL {
+        if tail.len() == STDERR_LOG_TAIL {
             tail.pop_front();
         }
         tail.push_back(line);
@@ -569,15 +625,35 @@ async fn reader_task(inner: Arc<Inner>, stdout: tokio::process::ChildStdout) {
 
 /// Remove a request's pending entry when its future is dropped before the
 /// response arrives — the kernel cancels a tool call by dropping the future,
-/// so its entry would otherwise leak.
+/// so its entry would otherwise leak — and notify the plugin with `cancel`
+/// for cancellable requests so it can abort long-running work.
 struct PendingGuard<'a> {
     inner: &'a Inner,
     id: String,
+    n: u64,
+    cancellable: bool,
 }
 
 impl Drop for PendingGuard<'_> {
     fn drop(&mut self) {
-        self.inner.pending.lock().unwrap().remove(&self.id);
+        if self
+            .inner
+            .pending
+            .lock()
+            .unwrap()
+            .remove(&self.id)
+            .is_some()
+            && self.cancellable
+        {
+            let msg = json!({
+                "jsonrpc": "2.0",
+                "method": "cancel",
+                "params": { "id": self.n }
+            });
+            if let Ok(line) = serde_json::to_string(&msg) {
+                let _ = self.inner.writer.try_send(line);
+            }
+        }
     }
 }
 
@@ -586,7 +662,12 @@ async fn request(inner: &Inner, method: &str, params: Value) -> StdioResult<Valu
     let id = n.to_string();
     let (tx, rx) = oneshot::channel();
     inner.pending.lock().unwrap().insert(id.clone(), tx);
-    let _pending = PendingGuard { inner, id };
+    let _pending = PendingGuard {
+        inner,
+        id,
+        n,
+        cancellable: request_timeout(method).is_none(),
+    };
     let msg = serde_json::to_string(&json!({
         "jsonrpc": "2.0",
         "id": n,
@@ -755,6 +836,94 @@ async fn handle_host_method(inner: &Inner, method: &str, params: &Value) -> Resu
             Ok(serde_json::to_value(
                 index.by_tag(tag).cloned().collect::<Vec<_>>(),
             )?)
+        }
+        "host/invoke" => {
+            let tool = params
+                .get("tool")
+                .and_then(Value::as_str)
+                .ok_or(StdioError::MissingTool)?;
+            let args = params.get("args").cloned().unwrap_or_else(|| json!({}));
+            let res = cx.invoke(tool, args).await?;
+            Ok(serde_json::to_value(res)?)
+        }
+        "host/decide" => {
+            let mut request =
+                params
+                    .get("request")
+                    .cloned()
+                    .ok_or_else(|| StdioError::InvalidDecide {
+                        reason: "missing `request`".into(),
+                    })?;
+            let obj = request
+                .as_object_mut()
+                .ok_or_else(|| StdioError::InvalidDecide {
+                    reason: "`request` must be an object".into(),
+                })?;
+            match obj.get("kind").and_then(Value::as_str) {
+                Some("plugin") => {
+                    let has_title = obj
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty());
+                    if !has_title {
+                        return Err(StdioError::InvalidDecide {
+                            reason: "`plugin` decision needs a non-empty `title`".into(),
+                        }
+                        .into());
+                    }
+                    // The host owns the plugin identity and restricts plugin
+                    // confirmations to one-shot answers (no deck grant scopes).
+                    obj.insert("plugin".into(), json!(inner.name));
+                    obj.insert("once".into(), json!(true));
+                }
+                Some("questions") => {
+                    if !obj.get("questions").is_some_and(Value::is_array) {
+                        return Err(StdioError::InvalidDecide {
+                            reason: "`questions` decision needs a `questions` array".into(),
+                        }
+                        .into());
+                    }
+                    obj.entry("from").or_insert_with(|| json!(inner.name));
+                    obj.insert("from_id".into(), json!(""));
+                }
+                _ => {
+                    return Err(StdioError::InvalidDecide {
+                        reason: "only `plugin` and `questions` kinds are allowed".into(),
+                    }
+                    .into());
+                }
+            }
+            let timeout = params
+                .get("timeout_ms")
+                .and_then(Value::as_u64)
+                .map(Duration::from_millis);
+            let answer = cx.decide(request, timeout).await?;
+            Ok(json!({ "timed_out": answer.is_none(), "answer": answer }))
+        }
+        "host/has_role" => {
+            let role: rumu_core::Role = params
+                .get("role")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .ok_or(StdioError::InvalidRole)?;
+            Ok(Value::Bool(cx.has_role(role)))
+        }
+        "host/complete_role" => {
+            let role: rumu_core::Role = params
+                .get("role")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .ok_or(StdioError::InvalidRole)?;
+            let system = params
+                .get("system")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let prompt = params
+                .get("prompt")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let text = cx.complete_role(role, system, prompt).await?;
+            Ok(json!({ "text": text }))
         }
         other => Err(StdioError::UnknownHostMethod {
             method: other.to_owned(),
@@ -1276,5 +1445,232 @@ for line in sys.stdin.buffer:
         assert_eq!(posts[0].0, BranchId::from("B1"));
         assert!(posts[0].1.wake);
         assert_eq!(posts[0].1.effects[0].text, "hello");
+    }
+
+    /// `data_dir` is created and handed to `initialize`; `shutdown` gives the
+    /// plugin time to clean up before exiting; stderr lines stay readable via
+    /// `logs()`.
+    #[tokio::test]
+    async fn data_dir_logs_and_graceful_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("plugin-data").join("grace");
+        let script = dir.path().join("grace.py");
+        std::fs::write(
+            &script,
+            r#"
+import json, os, sys
+
+def send(m):
+    sys.stdout.buffer.write((json.dumps(m) + "\n").encode("utf-8"))
+    sys.stdout.buffer.flush()
+
+data_dir = ""
+for line in sys.stdin.buffer:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    m = req.get("method"); rid = req.get("id")
+    if m == "initialize":
+        data_dir = req.get("params", {}).get("data_dir", "")
+        print("ready:" + data_dir, file=sys.stderr, flush=True)
+        send({"jsonrpc": "2.0", "id": rid, "result": {"name": "grace", "tools": [], "hooks": []}})
+    elif m == "shutdown":
+        with open(os.path.join(data_dir, "stopped.txt"), "w") as f:
+            f.write("clean")
+        sys.exit(0)
+"#,
+        )
+        .unwrap();
+
+        let argv = vec!["python3".into(), script.to_string_lossy().into_owned()];
+        let plugin = StdioPlugin::spawn_with_data_dir(
+            "grace",
+            &argv,
+            dir.path(),
+            &Default::default(),
+            Some(&data_dir),
+        )
+        .await
+        .unwrap();
+        assert!(data_dir.is_dir());
+        // Wait briefly for stderr_task to read the ready line.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            plugin
+                .logs()
+                .iter()
+                .any(|l| l.contains(&data_dir.to_string_lossy().into_owned())),
+            "logs: {:?}",
+            plugin.logs()
+        );
+
+        plugin.shutdown();
+        let how = plugin.exited().await;
+        assert!(how.contains("status 0"), "expected clean exit, got: {how}");
+        assert_eq!(
+            std::fs::read_to_string(data_dir.join("stopped.txt")).unwrap(),
+            "clean"
+        );
+    }
+
+    /// Dropping a `tool/call` future sends a `cancel` notification naming the
+    /// in-flight request id.
+    #[tokio::test]
+    async fn dropped_tool_call_sends_cancel_notification() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("cancelled.txt");
+        let script = dir.path().join("cancellable.py");
+        std::fs::write(
+            &script,
+            format!(
+                r#"
+import json, sys
+
+def send(m):
+    sys.stdout.buffer.write((json.dumps(m) + "\n").encode("utf-8"))
+    sys.stdout.buffer.flush()
+
+for line in sys.stdin.buffer:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    m = req.get("method"); rid = req.get("id")
+    if m == "initialize":
+        send({{"jsonrpc": "2.0", "id": rid, "result": {{
+            "name": "cancellable",
+            "tools": [{{"name": "hang", "description": "hangs", "schema": {{"type": "object"}}}}],
+            "hooks": [],
+        }}}})
+    elif m == "cancel":
+        with open({marker:?}, "w") as f:
+            f.write(str(req.get("params", {{}}).get("id")))
+"#,
+                marker = marker.to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        let argv = vec!["python3".into(), script.to_string_lossy().into_owned()];
+        let plugin = StdioPlugin::spawn("cancellable", &argv, dir.path(), &Default::default())
+            .await
+            .unwrap();
+        let host = FakeRuntime::arc();
+        let cx = host.cx();
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(150),
+                plugin.call_tool("hang", json!({}), &cx)
+            )
+            .await
+            .is_err()
+        );
+        // Give the child a moment to read the cancel notification.
+        let mut seen = String::new();
+        for _ in 0..20 {
+            if let Ok(s) = std::fs::read_to_string(&marker) {
+                seen = s;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            !seen.is_empty(),
+            "plugin did not receive cancel notification"
+        );
+    }
+
+    /// `host/invoke`, `host/decide` (and forged-kind rejection), `host/has_role`
+    /// and `host/complete_role` reach the kernel's `Cx`.
+    #[tokio::test]
+    async fn host_invoke_decide_and_roles() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("caps.py");
+        std::fs::write(
+            &script,
+            r#"
+import json, sys
+
+def send(m):
+    sys.stdout.buffer.write((json.dumps(m) + "\n").encode("utf-8"))
+    sys.stdout.buffer.flush()
+
+def ask(req_id, method, params):
+    send({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
+    while True:
+        r = json.loads(sys.stdin.buffer.readline())
+        if r.get("id") == req_id:
+            return r
+
+for line in sys.stdin.buffer:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    m = req.get("method"); rid = req.get("id")
+    if m == "initialize":
+        send({"jsonrpc": "2.0", "id": rid, "result": {
+            "name": "caps",
+            "tools": [{"name": "go", "description": "test", "schema": {"type": "object"}}],
+            "hooks": [],
+        }})
+    elif m == "tool/call":
+        tok = req["params"]["ctx"]
+        inv = ask("q1", "host/invoke", {"ctx": tok, "tool": "echo", "args": {"x": 1}})
+        forged = ask("q2", "host/decide", {"ctx": tok, "request": {"kind": "card_write", "path": "a"}})
+        dec = ask("q3", "host/decide", {"ctx": tok, "request": {"kind": "plugin", "title": "Proceed?"}})
+        has_r = ask("q4", "host/has_role", {"ctx": tok, "role": "recall"})
+        comp = ask("q5", "host/complete_role", {"ctx": tok, "role": "recall", "system": "sys", "prompt": "hi"})
+        send({"jsonrpc": "2.0", "id": rid, "result": {
+            "content": {"text": json.dumps({
+                "inv": inv["result"]["output"]["content"]["text"],
+                "forged_err": "error" in forged,
+                "dec": dec["result"],
+                "has_r": has_r["result"],
+                "comp": comp["result"]["text"],
+            })},
+            "is_error": False,
+            "effects": [],
+        }})
+"#,
+        )
+        .unwrap();
+
+        let argv = vec!["python3".into(), script.to_string_lossy().into_owned()];
+        let plugin = StdioPlugin::spawn("caps", &argv, dir.path(), &Default::default())
+            .await
+            .unwrap();
+        let host = FakeRuntime::arc();
+        host.inner_specs
+            .lock()
+            .unwrap()
+            .push_back(crate::testutil::ScriptedInner {
+                text: "echoed".into(),
+                ..Default::default()
+            });
+        host.answers
+            .lock()
+            .unwrap()
+            .push_back(json!({ "allow": true }));
+        host.recall_role
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        host.role_replies.lock().unwrap().push_back("picked".into());
+
+        let out = plugin.call_tool("go", json!({}), &host.cx()).await.unwrap();
+        assert!(!out.is_error, "{}", out.content.text);
+        let parsed: Value = serde_json::from_str(&out.content.text).unwrap();
+        assert_eq!(parsed["inv"], "echoed");
+        assert_eq!(parsed["forged_err"], true);
+        assert_eq!(
+            parsed["dec"],
+            json!({ "timed_out": false, "answer": { "allow": true } })
+        );
+        assert_eq!(parsed["has_r"], true);
+        assert_eq!(parsed["comp"], "picked");
+        let decisions = host.decisions.lock().unwrap();
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0]["plugin"], "caps");
+        assert_eq!(decisions[0]["once"], true);
     }
 }

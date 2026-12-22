@@ -26,6 +26,7 @@ mod code;
 mod decks;
 mod error;
 mod external;
+pub mod install;
 pub mod mcp;
 mod memory;
 mod skills;

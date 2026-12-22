@@ -227,14 +227,19 @@ pub struct MachineEdit {
 }
 
 /// A `settings.set_plugin` request; `settings` (the values of the form the
-/// plugin's schema draws) replaces the stored ones when sent.
+/// plugin's schema draws) replaces the stored ones when sent. For an
+/// auto-discovered file plugin or installed package plugin, `command` may be
+/// omitted when only editing `enabled` or `settings`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PluginEdit {
     name: String,
-    command: Vec<String>,
+    #[serde(default)]
+    command: Option<Vec<String>>,
     #[serde(default)]
     cwd: Option<String>,
+    #[serde(default)]
+    enabled: Option<bool>,
     #[serde(default)]
     settings: Option<serde_json::Map<String, serde_json::Value>>,
 }
@@ -325,31 +330,134 @@ impl Settings {
                 "plugin name `{name}` must be 1–64 letters, digits, `_` or `-`"
             )));
         }
-        let command: Vec<String> = edit
-            .command
-            .iter()
-            .map(|a| a.trim().to_owned())
-            .filter(|a| !a.is_empty())
-            .collect();
-        if command.is_empty() {
-            return Err(SettingsError::Invalid("a plugin needs a command".into()));
-        }
+        let discovered_file = self
+            .plugins
+            .as_ref()
+            .is_some_and(|p| p.source_of(&name) == Some(rumu_core::PluginSource::File));
+        let command = edit.command.map(|argv| {
+            argv.iter()
+                .map(|a| a.trim().to_owned())
+                .filter(|a| !a.is_empty())
+                .collect::<Vec<_>>()
+        });
         let cwd = edit
             .cwd
             .map(|c| c.trim().to_owned())
             .filter(|c| !c.is_empty());
         self.edit_plugins(|plugins| {
             let old = plugins.remove(&name).unwrap_or_default();
+            let enabled = edit.enabled.unwrap_or(old.enabled);
+            let settings = edit.settings.unwrap_or(old.settings);
+            let (command, package, cwd) = match command {
+                Some(cmd) if !cmd.is_empty() => (cmd, None, cwd),
+                Some(_) => return Err(SettingsError::Invalid("a plugin needs a command".into())),
+                None => {
+                    if !old.command.is_empty() {
+                        (old.command, None, cwd.or(old.cwd))
+                    } else if old.package.is_some() {
+                        (Vec::new(), old.package, None)
+                    } else if discovered_file {
+                        (Vec::new(), None, None)
+                    } else {
+                        return Err(SettingsError::Invalid("a plugin needs a command".into()));
+                    }
+                }
+            };
+            // Drop redundant default overrides for discovered file plugins.
+            if discovered_file
+                && command.is_empty()
+                && package.is_none()
+                && enabled
+                && settings.is_empty()
+            {
+                return Ok(());
+            }
             plugins.insert(
                 name,
                 PluginSettings {
                     command,
+                    package,
                     cwd,
-                    settings: edit.settings.unwrap_or(old.settings),
+                    enabled,
+                    settings,
                 },
             );
             Ok(())
         })
+    }
+
+    /// Toggle whether external plugin `name` is enabled.
+    pub fn set_plugin_enabled(&self, name: &str, enabled: bool) -> Result<SettingsInfo> {
+        let name = name.trim().to_owned();
+        let known = self.lock().plugins.contains_key(&name)
+            || self
+                .plugins
+                .as_ref()
+                .is_some_and(|p| p.source_of(&name).is_some());
+        if !known {
+            return Err(SettingsError::Invalid(format!("no plugin `{name}`")));
+        }
+        self.set_plugin(PluginEdit {
+            name,
+            command: None,
+            cwd: None,
+            enabled: Some(enabled),
+            settings: None,
+        })
+    }
+
+    /// Install an npm package plugin into `RUMU_HOME/plugins/.packages` via
+    /// pnpm and register it in `settings.yaml`.
+    pub async fn install_plugin(&self, spec: &str, name: Option<&str>) -> Result<SettingsInfo> {
+        let (pkg, _ver) = rumu_plugins::install::install_package(&self.home, spec)
+            .await
+            .map_err(SettingsError::Invalid)?;
+        let plugin_name = match name.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(n) => {
+                if !valid_mcp_name(n) {
+                    return Err(SettingsError::Invalid(format!(
+                        "plugin name `{n}` must be 1–64 letters, digits, `_` or `-`"
+                    )));
+                }
+                n.to_owned()
+            }
+            None => rumu_plugins::install::default_plugin_name(&pkg),
+        };
+        self.edit_plugins(|plugins| {
+            let old = plugins.remove(&plugin_name).unwrap_or_default();
+            plugins.insert(
+                plugin_name,
+                PluginSettings {
+                    command: Vec::new(),
+                    package: Some(pkg),
+                    cwd: None,
+                    enabled: true,
+                    settings: old.settings,
+                },
+            );
+            Ok(())
+        })
+    }
+
+    /// Update an installed npm package plugin via pnpm and restart it.
+    pub async fn update_plugin(&self, name: &str) -> Result<SettingsInfo> {
+        let pkg = self
+            .lock()
+            .plugins
+            .get(name)
+            .and_then(|p| p.package.clone())
+            .ok_or_else(|| {
+                SettingsError::Invalid(format!("plugin `{name}` is not an installed package"))
+            })?;
+        rumu_plugins::install::update_package(&self.home, &pkg)
+            .await
+            .map_err(SettingsError::Invalid)?;
+        if let Some(p) = &self.plugins {
+            let cfg = self.lock().plugins.clone();
+            p.configure(&cfg);
+            p.restart(name);
+        }
+        Ok(self.info())
     }
 
     /// The external plugins, for the web's calls into them.
@@ -357,11 +465,29 @@ impl Settings {
         self.plugins.as_ref()
     }
 
-    pub fn remove_plugin(&self, name: &str) -> Result<SettingsInfo> {
-        self.edit_plugins(|plugins| {
+    pub async fn remove_plugin(&self, name: &str) -> Result<SettingsInfo> {
+        let pkg = self
+            .lock()
+            .plugins
+            .get(name)
+            .and_then(|p| p.package.clone());
+        let shared_pkg = pkg.as_ref().is_some_and(|p| {
+            self.lock()
+                .plugins
+                .iter()
+                .any(|(k, v)| k != name && v.package.as_deref() == Some(p.as_str()))
+        });
+        let info = self.edit_plugins(|plugins| {
             plugins.remove(name);
             Ok(())
-        })
+        })?;
+        if let Some(pkg) = pkg
+            && !shared_pkg
+            && let Err(e) = rumu_plugins::install::remove_package(&self.home, &pkg).await
+        {
+            warn!(plugin = name, package = pkg, error = %e, "failed to uninstall plugin package");
+        }
+        Ok(info)
     }
 
     fn edit_plugins(
@@ -1249,8 +1375,8 @@ mod tests {
         assert!(home.path().join("config.yaml").exists());
     }
 
-    #[test]
-    fn plugin_edits_keep_settings_unless_sent() {
+    #[tokio::test]
+    async fn plugin_edits_keep_settings_unless_sent() {
         let home = tempfile::tempdir().unwrap();
         let s = Settings::load(
             home.path(),
@@ -1260,8 +1386,9 @@ mod tests {
         .unwrap();
         let edit = |command: &[&str], settings: Option<serde_json::Value>| PluginEdit {
             name: "dice".into(),
-            command: command.iter().map(|a| a.to_string()).collect(),
+            command: Some(command.iter().map(|a| a.to_string()).collect()),
             cwd: Some(" ".into()),
+            enabled: None,
             settings: settings.map(|v| serde_json::from_value(v).unwrap()),
         };
         assert!(s.set_plugin(edit(&[" "], None)).is_err());
@@ -1275,7 +1402,10 @@ mod tests {
         assert_eq!(p.command, ["node", "dice2.js"]);
         assert_eq!(p.cwd, None);
         assert_eq!(p.settings["sides"], 20);
-        s.remove_plugin("dice").unwrap();
+        assert!(p.enabled);
+        s.set_plugin_enabled("dice", false).unwrap();
+        assert!(!s.lock().plugins["dice"].enabled);
+        s.remove_plugin("dice").await.unwrap();
         assert!(s.lock().plugins.is_empty());
     }
 

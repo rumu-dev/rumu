@@ -25,6 +25,7 @@ const APPROVALS: &[&str] = &[
     "deck_change",
     "workspace_change",
     "workspace_delete",
+    "plugin",
 ];
 
 /// Answer one `decision.requested` (`params`) of the ACP session `session`.
@@ -116,6 +117,15 @@ async fn approval(cx: &ConnectionTo<Client>, session: &str, call: &str, request:
         "deck_change" => format!("Change deck `{}`", field("deck")),
         "workspace_change" => format!("Change workspace `{}`", field("name")),
         "workspace_delete" => format!("Delete workspace `{}`", field("name")),
+        "plugin" => {
+            let plugin = field("plugin");
+            let title = field("title");
+            if plugin.is_empty() {
+                title.to_owned()
+            } else {
+                format!("[{plugin}] {title}")
+            }
+        }
         kind => kind.to_owned(),
     };
     // A change to grants is allowed only once at a time (`approve::confirm`).

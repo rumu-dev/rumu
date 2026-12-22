@@ -22,12 +22,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rumu_core::{BranchId, Plugin, PluginInfo, PluginMount, PluginSettings, PluginStatus};
+use rumu_core::{
+    BranchId, Plugin, PluginInfo, PluginMount, PluginSettings, PluginSource, PluginStatus,
+};
 use serde_json::{Map, Value};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
 use crate::StdioPlugin;
+use crate::install::{self, DiscoveredFile};
 use crate::stdio::StdioError;
 
 /// How often the files a plugin is built into are checked for changes.
@@ -41,16 +44,27 @@ type Warn = Arc<dyn Fn(String) + Send + Sync>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Spec {
     name: String,
+    source: PluginSource,
+    package: Option<String>,
+    version: Option<String>,
     argv: Vec<String>,
     /// As written (shown in the web).
     cwd: Option<String>,
     dir: PathBuf,
+    /// Web entry from `<name>.web.js` or `package.json`'s `rumu.web`, used
+    /// when `initialize` does not return a `web` path.
+    fallback_web: Option<PathBuf>,
 }
 
 /// Every external plugin, in name order (the order their hooks register
 /// in).
 pub struct ExternalPlugins {
     home: PathBuf,
+    /// Last configured `settings.yaml` `plugins:` map, kept so `watch_builds`
+    /// can re-merge newly discovered single-file plugins.
+    configured: Mutex<BTreeMap<String, PluginSettings>>,
+    /// Last discovered single-file set from `RUMU_HOME/plugins/`.
+    discovered: Mutex<Vec<DiscoveredFile>>,
     entries: Mutex<Vec<Entry>>,
     changed: watch::Sender<u64>,
     next_start: AtomicU64,
@@ -59,6 +73,7 @@ pub struct ExternalPlugins {
 
 struct Entry {
     spec: Spec,
+    enabled: bool,
     /// Its settings values.
     settings: Map<String, Value>,
     state: State,
@@ -100,12 +115,15 @@ enum State {
     Starting(u64),
     Running(Arc<StdioPlugin>),
     Failed(String),
+    Disabled,
 }
 
 impl ExternalPlugins {
     pub fn new(home: &Path) -> Arc<Self> {
         Arc::new(Self {
             home: home.to_owned(),
+            configured: Mutex::default(),
+            discovered: Mutex::default(),
             entries: Mutex::default(),
             changed: watch::channel(0).0,
             next_start: AtomicU64::new(1),
@@ -138,29 +156,130 @@ impl ExternalPlugins {
         self.entries.lock().expect("plugin entries lock")
     }
 
-    /// Match the plugins to `plugins:`: unchanged running ones stay,
-    /// removed ones stop, and new, changed or failed ones (re)start in the
-    /// background ([`Self::settled`] waits for them).
+    /// Match the plugins to `plugins:` merged with single-file plugins
+    /// discovered in `RUMU_HOME/plugins/`: unchanged running ones stay,
+    /// removed or disabled ones stop, and new, changed or failed ones
+    /// (re)start in the background ([`Self::settled`] waits for them).
     pub fn configure(self: &Arc<Self>, plugins: &BTreeMap<String, PluginSettings>) {
+        *self.configured.lock().unwrap() = plugins.clone();
+        let files = install::discover_files(&self.home);
+        *self.discovered.lock().unwrap() = files.clone();
+        let file_map: BTreeMap<String, DiscoveredFile> =
+            files.into_iter().map(|f| (f.name.clone(), f)).collect();
+        let mut all_names: std::collections::BTreeSet<String> = plugins.keys().cloned().collect();
+        all_names.extend(file_map.keys().cloned());
+
         let starts = {
             let mut entries = self.lock();
             let mut old = std::mem::take(&mut *entries);
             let mut starts = Vec::new();
-            for (name, p) in plugins {
-                let spec = Spec {
-                    name: name.clone(),
-                    argv: p.command.clone(),
-                    cwd: p.cwd.clone(),
-                    dir: self.home.join(p.cwd.as_deref().unwrap_or(".")),
+            for name in all_names {
+                let cfg = plugins.get(&name);
+                let enabled = cfg.is_none_or(|p| p.enabled);
+                let settings = cfg.map(|p| p.settings.clone()).unwrap_or_default();
+
+                let resolved: Result<Spec, (Spec, String)> = match cfg {
+                    Some(p) if !p.command.is_empty() => Ok(Spec {
+                        name: name.clone(),
+                        source: PluginSource::Command,
+                        package: None,
+                        version: None,
+                        argv: p.command.clone(),
+                        cwd: p.cwd.clone(),
+                        dir: self.home.join(p.cwd.as_deref().unwrap_or(".")),
+                        fallback_web: None,
+                    }),
+                    Some(p) if p.package.is_some() => {
+                        let pkg = p.package.as_deref().unwrap_or_default();
+                        match install::resolve_package(&self.home, pkg) {
+                            Ok(r) => Ok(Spec {
+                                name: name.clone(),
+                                source: PluginSource::Package,
+                                package: Some(pkg.to_owned()),
+                                version: r.version,
+                                argv: r.argv,
+                                cwd: None,
+                                dir: r.dir,
+                                fallback_web: r.web,
+                            }),
+                            Err(err) => Err((
+                                Spec {
+                                    name: name.clone(),
+                                    source: PluginSource::Package,
+                                    package: Some(pkg.to_owned()),
+                                    version: None,
+                                    argv: Vec::new(),
+                                    cwd: None,
+                                    dir: self.home.clone(),
+                                    fallback_web: None,
+                                },
+                                err,
+                            )),
+                        }
+                    }
+                    _ => match file_map.get(&name) {
+                        Some(f) => Ok(Spec {
+                            name: name.clone(),
+                            source: PluginSource::File,
+                            package: None,
+                            version: None,
+                            argv: f.argv.clone(),
+                            cwd: None,
+                            dir: self.home.clone(),
+                            fallback_web: f.web.clone(),
+                        }),
+                        None => Ok(Spec {
+                            name: name.clone(),
+                            source: PluginSource::Command,
+                            package: None,
+                            version: None,
+                            argv: Vec::new(),
+                            cwd: cfg.and_then(|p| p.cwd.clone()),
+                            dir: self
+                                .home
+                                .join(cfg.and_then(|p| p.cwd.as_deref()).unwrap_or(".")),
+                            fallback_web: None,
+                        }),
+                    },
                 };
-                let kept = old
-                    .iter()
-                    .position(|e| e.spec == spec && !matches!(e.state, State::Failed(_)));
+
+                let (spec, resolve_err) = match resolved {
+                    Ok(s) => (s, None),
+                    Err((s, e)) => (s, Some(e)),
+                };
+
+                if !enabled {
+                    entries.push(Entry {
+                        spec,
+                        enabled: false,
+                        settings,
+                        state: State::Disabled,
+                        watched: Vec::new(),
+                    });
+                    continue;
+                }
+
+                if let Some(err) = resolve_err {
+                    entries.push(Entry {
+                        spec,
+                        enabled: true,
+                        settings,
+                        state: State::Failed(err),
+                        watched: Vec::new(),
+                    });
+                    continue;
+                }
+
+                let kept = old.iter().position(|e| {
+                    e.enabled
+                        && e.spec == spec
+                        && !matches!(e.state, State::Failed(_) | State::Disabled)
+                });
                 match kept {
                     Some(i) => {
                         let mut e = old.swap_remove(i);
-                        if e.settings != p.settings {
-                            e.settings = p.settings.clone();
+                        if e.settings != settings {
+                            e.settings = settings;
                             if let State::Running(plugin) = &e.state {
                                 plugin.set_settings(&e.settings);
                             }
@@ -169,10 +288,11 @@ impl ExternalPlugins {
                     }
                     None => {
                         let n = self.next_start.fetch_add(1, Ordering::Relaxed);
-                        starts.push((spec.clone(), p.settings.clone(), n));
+                        starts.push((spec.clone(), settings.clone(), n));
                         entries.push(Entry {
                             spec,
-                            settings: p.settings.clone(),
+                            enabled: true,
+                            settings,
                             state: State::Starting(n),
                             watched: Vec::new(),
                         });
@@ -208,7 +328,7 @@ impl ExternalPlugins {
     }
 
     /// Stop plugin `name` if it runs and start it again. False when no
-    /// plugin has that name.
+    /// plugin has that name or it is disabled.
     pub fn restart(self: &Arc<Self>, name: &str) -> bool {
         let n = self.next_start.fetch_add(1, Ordering::Relaxed);
         let spec = {
@@ -216,6 +336,9 @@ impl ExternalPlugins {
             let Some(e) = entries.iter_mut().find(|e| e.spec.name == name) else {
                 return false;
             };
+            if !e.enabled {
+                return false;
+            }
             if let State::Running(p) = &e.state {
                 p.shutdown();
             }
@@ -250,7 +373,15 @@ impl ExternalPlugins {
     async fn start(self: Arc<Self>, spec: Spec, settings: Map<String, Value>, n: u64) {
         // Seen before the start, so a change while it starts restarts it.
         let mut watched = spec.watched();
-        let started = StdioPlugin::spawn(&spec.name, &spec.argv, &spec.dir, &settings).await;
+        let data_dir = install::plugin_data_dir(&self.home, &spec.name);
+        let started = StdioPlugin::spawn_with_data_dir(
+            &spec.name,
+            &spec.argv,
+            &spec.dir,
+            &settings,
+            Some(&data_dir),
+        )
+        .await;
         {
             let mut entries = self.lock();
             // Superseded (removed, changed or restarted meanwhile): the
@@ -264,8 +395,13 @@ impl ExternalPlugins {
             match started {
                 Ok(p) => {
                     let p = Arc::new(p);
-                    if let Some(web) = p.extras().web {
-                        let path = spec.dir.join(web);
+                    let web_path = p
+                        .extras()
+                        .web
+                        .map(|w| spec.dir.join(w))
+                        .filter(|path| path.is_file() || spec.fallback_web.is_none())
+                        .or_else(|| spec.fallback_web.clone());
+                    if let Some(path) = web_path {
                         watched.push(Watched {
                             stamp: stamp(&path),
                             path,
@@ -329,19 +465,29 @@ impl ExternalPlugins {
 
     /// The web's view: each plugin with its status.
     pub fn info(&self) -> Vec<PluginInfo> {
-        self.lock()
+        let entries = self.lock();
+        entries
             .iter()
             .map(|e| {
-                let (status, error, manifest) = match &e.state {
-                    State::Starting(_) => (PluginStatus::Starting, None, None),
-                    State::Running(p) => (PluginStatus::Running, None, Some(p.manifest())),
-                    State::Failed(error) => (PluginStatus::Failed, Some(error.clone()), None),
+                let (status, error, manifest, logs) = match &e.state {
+                    State::Starting(_) => (PluginStatus::Starting, None, None, Vec::new()),
+                    State::Running(p) => {
+                        (PluginStatus::Running, None, Some(p.manifest()), p.logs())
+                    }
+                    State::Failed(error) => {
+                        (PluginStatus::Failed, Some(error.clone()), None, Vec::new())
+                    }
+                    State::Disabled => (PluginStatus::Disabled, None, None, Vec::new()),
                 };
                 let manifest = manifest.unwrap_or_default();
                 let extras = match &e.state {
                     State::Running(p) => p.extras(),
                     _ => Default::default(),
                 };
+                let mount = extras.mount.filter(|m| {
+                    matches!(e.state, State::Running(_))
+                        && refused_mount(&entries, &e.spec.name, m).is_none()
+                });
                 // The URL changes with the file, so the page loads it anew.
                 let web = e.watched.iter().find(|w| w.web).map(|w| {
                     let file = w.path.file_name().unwrap_or_default().to_string_lossy();
@@ -353,18 +499,33 @@ impl ExternalPlugins {
                 });
                 PluginInfo {
                     name: e.spec.name.clone(),
+                    source: e.spec.source,
+                    enabled: e.enabled,
                     command: e.spec.argv.clone(),
+                    package: e.spec.package.clone(),
+                    version: e.spec.version.clone(),
                     cwd: e.spec.cwd.clone(),
                     status,
                     error,
                     tools: manifest.tools.into_iter().map(|t| t.name).collect(),
                     hooks: manifest.hooks.into_iter().map(|h| h.id).collect(),
+                    mount,
                     web,
                     schema: extras.settings,
                     settings: e.settings.clone(),
+                    logs,
                 }
             })
             .collect()
+    }
+
+    /// Whether a plugin named `name` is currently known (configured or
+    /// auto-discovered).
+    pub fn source_of(&self, name: &str) -> Option<PluginSource> {
+        self.lock()
+            .iter()
+            .find(|e| e.spec.name == name)
+            .map(|e| e.spec.source)
     }
 }
 
@@ -397,17 +558,25 @@ impl ExternalPlugins {
             .and_then(|w| w.path.parent().map(Path::to_owned))
     }
 
-    /// Follow the files plugins are built into: a changed backend restarts
-    /// its plugin, a changed web entry gets a new URL.
+    /// Follow the files plugins are built into and the `RUMU_HOME/plugins/`
+    /// directory: a changed backend restarts its plugin, a changed web entry
+    /// gets a new URL, and added/removed single-file plugins reconfigure.
     pub fn watch_builds(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(BUILD_POLL).await;
                 let Some(this) = weak.upgrade() else { return };
+                let now_files = install::discover_files(&this.home);
+                let files_changed = *this.discovered.lock().unwrap() != now_files;
+                if files_changed {
+                    let cfg = this.configured.lock().unwrap().clone();
+                    this.configure(&cfg);
+                    continue;
+                }
                 let (mut restart, mut web) = (Vec::new(), false);
                 for e in this.lock().iter_mut() {
-                    if matches!(e.state, State::Starting(_)) {
+                    if matches!(e.state, State::Starting(_) | State::Disabled) {
                         continue;
                     }
                     for w in &mut e.watched {
@@ -618,5 +787,53 @@ for line in sys.stdin.buffer:
         assert_eq!(names, ["a", "c"]);
         assert!(Arc::ptr_eq(&before[0], &after[0]), "a kept running");
         assert!(!Arc::ptr_eq(&before[1], &after[1]));
+    }
+
+    /// Single-file plugins in `RUMU_HOME/plugins/` are discovered automatically
+    /// with their sibling `.web.js`, and `enabled: false` stops and disables
+    /// them without losing their entry.
+    #[tokio::test]
+    async fn discovers_files_and_honours_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugins_dir = dir.path().join(install::PLUGINS_DIR);
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        std::fs::write(plugins_dir.join("hello.py"), CRASH).unwrap();
+        std::fs::write(plugins_dir.join("hello.web.js"), "export default () => {}").unwrap();
+
+        let hub = ExternalPlugins::new(dir.path());
+        hub.configure(&BTreeMap::new());
+        hub.settled().await;
+        let info = hub.info();
+        assert_eq!(info.len(), 1);
+        assert_eq!(info[0].name, "hello");
+        assert_eq!(info[0].source, PluginSource::File);
+        assert_eq!(info[0].status, PluginStatus::Running);
+        assert!(info[0].enabled);
+        assert!(
+            info[0]
+                .web
+                .as_deref()
+                .is_some_and(|w| w.starts_with("/plugins/hello/hello.web.js?v=")),
+            "{:?}",
+            info[0].web
+        );
+
+        // Disable via settings overlay (no command needed).
+        let mut cfg = BTreeMap::new();
+        cfg.insert(
+            "hello".into(),
+            PluginSettings {
+                enabled: false,
+                ..Default::default()
+            },
+        );
+        hub.configure(&cfg);
+        hub.settled().await;
+        let info = hub.info();
+        assert_eq!(info.len(), 1);
+        assert_eq!(info[0].status, PluginStatus::Disabled);
+        assert!(!info[0].enabled);
+        assert!(hub.plugins().is_empty());
+        assert!(!hub.restart("hello"));
     }
 }

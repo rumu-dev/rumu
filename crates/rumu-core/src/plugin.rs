@@ -31,19 +31,64 @@ pub struct Manifest {
     pub hooks: Vec<HookSpec>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
 /// One external plugin in `settings.yaml`'s `plugins:`, keyed by its name.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+///
+/// A plugin can be configured by an explicit `command`, an installed npm
+/// `package` (managed in `RUMU_HOME/plugins/.packages`), or left with neither
+/// as an override (`enabled` / `settings`) for a single-file plugin discovered
+/// under `RUMU_HOME/plugins/`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PluginSettings {
-    /// The program and its arguments.
+    /// The program and its arguments (empty for `package` or discovered files).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub command: Vec<String>,
+    /// An npm package name installed in `RUMU_HOME/plugins/.packages`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
     /// Where it runs, relative to `RUMU_HOME` (default: `RUMU_HOME`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// Whether this plugin is enabled (default: `true`).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub enabled: bool,
     /// The values of its settings (the plugin's `initialize` gives their
     /// schema).
     #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
     pub settings: serde_json::Map<String, Value>,
+}
+
+impl Default for PluginSettings {
+    fn default() -> Self {
+        Self {
+            command: Vec::new(),
+            package: None,
+            cwd: None,
+            enabled: true,
+            settings: serde_json::Map::new(),
+        }
+    }
+}
+
+/// Where an external plugin came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum PluginSource {
+    /// Registered with an explicit `command` in `settings.yaml`.
+    Command,
+    /// Installed as an npm package via pnpm in `RUMU_HOME/plugins/.packages`.
+    Package,
+    /// Auto-discovered single-file plugin under `RUMU_HOME/plugins/`.
+    File,
 }
 
 /// Where an external plugin (`settings.yaml`'s `plugins:`) is.
@@ -55,6 +100,8 @@ pub enum PluginStatus {
     Running,
     /// It failed to start, exited, or was left out; `error` says which.
     Failed,
+    /// Turned off by the user (`enabled: false`).
+    Disabled,
 }
 
 /// An external plugin as the web sees it.
@@ -62,7 +109,15 @@ pub enum PluginStatus {
 #[ts(export)]
 pub struct PluginInfo {
     pub name: String,
+    pub source: PluginSource,
+    pub enabled: bool,
     pub command: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub package: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cwd: Option<String>,
@@ -74,6 +129,10 @@ pub struct PluginInfo {
     pub tools: Vec<String>,
     /// Hook ids, while running.
     pub hooks: Vec<String>,
+    /// The `@rumu` directory it serves, while running and accepted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mount: Option<PluginMount>,
     /// The URL of its web entry, while running; it changes when the file
     /// does.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -86,6 +145,9 @@ pub struct PluginInfo {
     /// The values of its settings.
     #[ts(type = "Record<string, unknown>")]
     pub settings: serde_json::Map<String, Value>,
+    /// Recent stderr lines from the plugin process.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub logs: Vec<String>,
 }
 
 /// A top-level directory of `@rumu` an external plugin serves
@@ -880,13 +942,17 @@ impl Cx {
     }
 }
 
-/// The result of a tool call issued from inside a `code` script.
-#[derive(Debug, Clone)]
+/// The result of a tool call issued from inside a plugin (`Cx::invoke`).
+#[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 pub struct InnerCall {
     pub output: ToolOutput,
     /// The hook's block reason, when `tool.pre` blocked the call. The script
     /// sees a `BlockedError` with this message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub blocked: Option<String>,
+    #[ts(type = "number")]
     pub dur_ms: u64,
 }
 

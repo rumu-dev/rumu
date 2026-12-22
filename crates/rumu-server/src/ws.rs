@@ -1259,6 +1259,27 @@ async fn dispatch(state: &AppState, method: &str, p: &Value) -> Result<Value> {
             let edit = parse_params(p)?;
             settings_edit(state, |s| s.set_plugin(edit))
         }
+        "settings.set_plugin_enabled" => {
+            let name = str_param(p, "name")?;
+            let enabled = p
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| ServerError::InvalidParams("missing boolean `enabled`".into()))?;
+            settings_edit(state, |s| s.set_plugin_enabled(name, enabled))
+        }
+        "settings.install_plugin" => {
+            let spec = str_param(p, "spec")?;
+            let name = p.get("name").and_then(Value::as_str);
+            let info = json!(state.settings.install_plugin(spec, name).await?);
+            state.kernel.settings_changed(info.clone());
+            Ok(info)
+        }
+        "settings.update_plugin" => {
+            let name = str_param(p, "name")?;
+            let info = json!(state.settings.update_plugin(name).await?);
+            state.kernel.settings_changed(info.clone());
+            Ok(info)
+        }
         "settings.set_machine" => {
             let edit = parse_params(p)?;
             settings_edit(state, |s| s.set_machine(edit))
@@ -1269,7 +1290,9 @@ async fn dispatch(state: &AppState, method: &str, p: &Value) -> Result<Value> {
         }
         "settings.remove_plugin" => {
             let name = str_param(p, "name")?;
-            settings_edit(state, |s| s.remove_plugin(name))
+            let info = json!(state.settings.remove_plugin(name).await?);
+            state.kernel.settings_changed(info.clone());
+            Ok(info)
         }
         // A plugin's web side asking its process (`ctx.call`), on behalf of
         // the session the page shows (`branch`).
