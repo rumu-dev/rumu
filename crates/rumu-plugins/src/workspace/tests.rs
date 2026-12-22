@@ -3439,9 +3439,8 @@ async fn search_sessions_and_cards_by_scope() {
     );
 
     // Session scope: BM25-ranked matches across node kinds (user text,
-    // assistant text + tool args, tool-result text); equal scores are newest
-    // first by node time. The tool result is downweighted; the note (N1)
-    // is not indexed.
+    // assistant text + tool args); equal scores are newest first by node
+    // time. Tool results (T1) and notes (N1) are not indexed.
     let out = plugin
         .call_tool(
             "search",
@@ -3458,7 +3457,6 @@ async fn search_sessions_and_cards_by_scope() {
             format!("@rumu:/sessions/{s2}/U2"),
             format!("@rumu:/sessions/{s1}/U1"),
             format!("@rumu:/sessions/{s1}/A1"),
-            format!("@rumu:/sessions/{s1}/T1"),
         ],
         "{}",
         out.content.text
@@ -3542,7 +3540,7 @@ async fn search_sessions_and_cards_by_scope() {
         .await
         .unwrap();
     assert!(
-        out.content.text.contains("(+2 more hits)"),
+        out.content.text.contains("(+1 more hits)"),
         "{}",
         out.content.text
     );
@@ -3674,10 +3672,10 @@ async fn search_sessions_snippet_cjk_queries() {
     );
 }
 
-/// Equal text scores equally; a tool result is halved, and a score tie is
-/// broken newest first by node time.
+/// Equal text scores equally and ties are broken newest first by node time;
+/// lookup-tool args and tool results are not indexed.
 #[tokio::test]
-async fn search_downweights_tool_results_and_breaks_ties_by_time() {
+async fn search_skips_tool_results_and_breaks_ties_by_time() {
     let host = FakeRuntime::arc();
     let sid = rumu_core::SessionId::from("01SSESSIONTOOLS00000000000000");
     let info = rumu_core::SessionInfo {
@@ -3767,9 +3765,8 @@ async fn search_downweights_tool_results_and_breaks_ties_by_time() {
         [
             format!("@rumu:/sessions/{sid}/UNEW"),
             format!("@rumu:/sessions/{sid}/UOLD"),
-            format!("@rumu:/sessions/{sid}/TOOL"),
         ],
-        "lookup-tool args are not indexed: {text}"
+        "lookup-tool args and tool results are not indexed: {text}"
     );
     // The title is a JSON literal cut to 48 chars, the cut marked outside
     // the quotes.
@@ -3781,7 +3778,7 @@ async fn search_downweights_tool_results_and_breaks_ties_by_time() {
     );
     // A repeated snippet points back at its first node.
     assert!(text.contains("  \"widget\""), "{text}");
-    assert_eq!(text.matches("(same as UNEW)").count(), 2, "{text}");
+    assert_eq!(text.matches("(same as UNEW)").count(), 1, "{text}");
 }
 
 // ---------- bash progress + background ----------
@@ -4349,16 +4346,21 @@ async fn builtin_workspace_entries_are_only_used() {
         "{}",
         out.content.text
     );
-    for (tool, args) in [
+    for (tool, args, expected) in [
         (
             "write",
             json!({ "path": "@rumu:/workspaces/@scratch", "content": "root: /x\n" }),
+            "is read-only",
         ),
-        ("delete", json!({ "path": "@rumu:/workspaces/@rumu" })),
+        (
+            "delete",
+            json!({ "path": "@rumu:/workspaces/@rumu" }),
+            "cannot be deleted",
+        ),
     ] {
         let out = plugin.call_tool(tool, args, &cx).await.unwrap();
         assert!(
-            out.is_error && out.content.text.contains("is not in the registry"),
+            out.is_error && out.content.text.contains(expected),
             "{tool}: {}",
             out.content.text
         );
@@ -6428,7 +6430,11 @@ async fn deck_writes_follow_a_read_and_ask_by_field() {
         "{}",
         out.content.text
     );
-    assert!(out.content.text.contains("- proj"), "{}", out.content.text);
+    assert!(
+        out.content.text.contains("name: proj"),
+        "{}",
+        out.content.text
+    );
 
     // The session's project: its workspaces change without asking.
     call(

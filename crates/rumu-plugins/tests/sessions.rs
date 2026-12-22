@@ -75,18 +75,32 @@ impl Llm for AssistantsLlm {
     ) -> std::result::Result<LlmResponse, rumu_kernel::LlmError> {
         let prompt = first_user(nodes);
         if prompt.starts_with("The assistant `scout` sends this") {
-            // ledger: keep a card of its own, then answer from the card
-            // recall gave it.
+            // ledger: read from its own mounted library and keep a card of its own.
             return Ok(match last_result(nodes) {
-                None => LlmResponse::calls([ToolCall::new(
-                    "w1",
-                    "write",
-                    json!({ "path": "@rumu:/cards/self/noted", "content": "asked about the budget" }),
-                )]),
+                None => LlmResponse::calls([
+                    ToolCall::new(
+                        "r1",
+                        "read",
+                        json!({ "path": "@rumu:/cards/finance/budget" }),
+                    ),
+                    ToolCall::new(
+                        "w1",
+                        "write",
+                        json!({ "path": "@rumu:/cards/self/noted", "content": "asked about the budget" }),
+                    ),
+                ]),
                 Some(write) => {
-                    let recalled = nodes.iter().any(|n| matches!(&n.body,
-                        NodeBody::Note { content, .. } if content.text.contains("monthly budget is 300")));
-                    LlmResponse::text(format!("budget 300 (recalled: {recalled}; write: {write})"))
+                    let catalog = nodes.iter().any(|n| {
+                        matches!(&n.body,
+                            NodeBody::Note { content, .. } if content.text.contains("finance/budget"))
+                    });
+                    let read = nodes.iter().any(|n| {
+                        matches!(&n.body,
+                            NodeBody::ToolResult { content, .. } if content.text.contains("monthly budget is 300"))
+                    });
+                    LlmResponse::text(format!(
+                        "budget 300 (catalog: {catalog}; read: {read}; write: {write})"
+                    ))
                 }
             });
         }
@@ -258,7 +272,10 @@ async fn an_approved_task_is_done_by_the_other_assistant() {
     // gets the transcript pointer alongside the reply.
     assert!(reply.contains("[transcript: @rumu:/sessions/"), "{reply}");
     // ledger worked from its own library…
-    assert!(reply.contains("recalled: true"), "{reply}");
+    assert!(
+        reply.contains("catalog: true") && reply.contains("read: true"),
+        "{reply}"
+    );
     // …and kept a card of its own.
     let ledger_deck = rumu_cards::Decks::load(home.path()).unwrap();
     let ledger_deck = ledger_deck.get(LEDGER).unwrap();
