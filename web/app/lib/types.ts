@@ -298,6 +298,7 @@ export type DecisionRequest =
   | DeckChangeRequest
   | WorkspaceChangeRequest
   | WorkspaceDeleteRequest
+  | PluginDecisionRequest
 
 /** How long an approval lasts. */
 export type DecisionScope = 'once' | 'session' | 'always'
@@ -449,6 +450,16 @@ export interface WorkspaceDeleteRequest {
   from_id: string
   name: string
   before: string
+}
+
+/** An external plugin's confirmation (`host/decide`). */
+export interface PluginDecisionRequest {
+  kind: 'plugin'
+  plugin: string
+  title: string
+  detail?: string
+  hint?: string
+  once?: boolean
 }
 
 /** `decision.resolved` push: answered, or the turn was aborted. */

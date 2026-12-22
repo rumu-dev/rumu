@@ -3,4 +3,4 @@
 /**
  * Where an external plugin (`settings.yaml`'s `plugins:`) is.
  */
-export type PluginStatus = "starting" | "running" | "failed";
+export type PluginStatus = "starting" | "running" | "failed" | "disabled";

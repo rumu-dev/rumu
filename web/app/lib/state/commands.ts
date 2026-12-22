@@ -43,7 +43,7 @@ export function useCommands(off: Ref<boolean>) {
       ...own,
       ...plugins.commands
         .filter((c) => !taken.has(c.name))
-        .map((c) => ({ name: c.name, label: c.description ?? c.plugin, icon: 'plugin' })),
+        .map((c) => ({ name: c.name, label: c.description ?? c.plugin, arg: c.arg, icon: 'plugin' })),
     ]
   })
 

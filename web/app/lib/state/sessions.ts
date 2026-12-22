@@ -1,6 +1,7 @@
 // Session lifecycle: listing, opening/closing, creating, prompting.
 
 import { rumu } from '../api'
+import { plugins } from '../plugins'
 import { t } from '../../i18n'
 import { commitRoute } from '../router'
 import type { SessionView, StatsRange } from '../router'
@@ -211,7 +212,16 @@ export async function openSession(
 function leaveTab(id: SessionId): void {
   if (!tabs.ids.includes(id)) return
   const { view, statsRange, viewAgent, artifact, agentView, taskDetail, panelBack } = state
-  tabStates[id] = { view, statsRange, viewAgent, artifact, agentView, taskDetail, panelBack }
+  tabStates[id] = {
+    view,
+    statsRange,
+    viewAgent,
+    artifact,
+    agentView,
+    taskDetail,
+    panelBack,
+    pluginPanel: plugins.panel ? { ...plugins.panel } : null,
+  }
 }
 
 /** Show what `id`'s tab showed when it was left: the conversation and no
@@ -223,6 +233,7 @@ function enterTab(id: SessionId, keepView: boolean): void {
   state.agentView = kept?.agentView ?? null
   state.taskDetail = kept?.taskDetail ?? null
   state.panelBack = kept?.panelBack ?? null
+  plugins.panel = kept?.pluginPanel ? { ...kept.pluginPanel } : null
   if (keepView) return
   const linked = focusTarget.value && id.startsWith(focusTarget.value.session)
   state.view = (!linked && kept?.view) || 'chat'

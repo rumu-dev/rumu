@@ -226,6 +226,12 @@ const view = computed<RequestView | null>(() => {
         detail: r.before,
         hint: t('chat.ask.workspaceDeleteHint'),
       }
+    case 'plugin':
+      return {
+        title: r.plugin ? `${r.plugin}: ${r.title}` : r.title,
+        detail: r.detail ?? null,
+        hint: r.hint ?? null,
+      }
   }
 })
 

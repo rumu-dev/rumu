@@ -497,11 +497,11 @@ function opensByDefault(v: ToolRowView, work: WorkView): boolean {
   )
 }
 
-/** The plugin renderer of an ok result whose data carries a tag one
+/** The plugin renderer of a tool result whose data carries a tag one
  *  claimed: it draws the row's output. */
 export function resultRenderer(v: ToolRowView): ResultRenderer | null {
   const body = v.row.result.body
-  return v.status === 'ok' && body.type === 'tool_result' ? rendererOf(body.content.data) : null
+  return body.type === 'tool_result' ? rendererOf(body.content.data) : null
 }
 
 /** Rows the user opened or folded against their default, by result node

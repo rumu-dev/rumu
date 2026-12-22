@@ -29,8 +29,10 @@ import { vFollow } from '../../lib/motion'
 import { argSummary, fmtThought, shortId } from '../../lib/util'
 import { partialJson } from '../../lib/partialJson'
 import { toolIcon } from '../../lib/toolIcon'
+import { rendererOf } from '../../lib/plugins'
 import Icon from '../ui/Icon.vue'
 import Chip from '../ui/Chip.vue'
+import PluginView from '../plugins/PluginView.vue'
 import BashView from './BashView.vue'
 import CodeCalls from './CodeCalls.vue'
 import JsonTree from './JsonTree.vue'
@@ -71,6 +73,8 @@ const rows = computed(() => {
       description: typeof args?.description === 'string' ? args.description.trim() : '',
       target: argSummary(call),
       progress: progress?.text ?? '',
+      progressData: progress?.data ?? null,
+      progressRenderer: rendererOf(progress?.data),
       elapsed: draft ? '' : fmtThought(now.value - start),
       extra: bashExtraArgs(args),
       timeout: timeout === null ? null : fmtThought(timeout * 1000),
@@ -187,12 +191,28 @@ function tail(text: string): string {
             <div class="mb-1 text-micro font-semibold text-ink-3">{{ t('tools.detail.args') }}</div>
             <div class="code whitespace-normal"><JsonTree :value="r.call.args" bare /></div>
           </div>
+          <div v-if="r.progressRenderer && r.progressData">
+            <PluginView
+              :plugin="r.progressRenderer.plugin"
+              :is="r.progressRenderer.component"
+              :props="{ data: r.progressData.data, v: r.progressData.v, text: r.progress }"
+              :title="r.progress"
+            />
+          </div>
           <div v-if="r.progress">
             <div class="mb-1 text-micro font-semibold text-ink-3">{{ t('tools.detail.output') }}</div>
             <pre v-follow="true" class="code max-h-80 overflow-auto">{{ r.progress }}</pre>
           </div>
         </div>
       </template>
+      <div v-else-if="r.progressRenderer && r.progressData" class="mx-2.5 mb-1.5">
+        <PluginView
+          :plugin="r.progressRenderer.plugin"
+          :is="r.progressRenderer.component"
+          :props="{ data: r.progressData.data, v: r.progressData.v, text: r.progress }"
+          :title="r.progress"
+        />
+      </div>
       <pre v-else-if="r.progress" class="code mx-2.5 mb-1.5 max-h-40 overflow-auto">{{
         tail(r.progress)
       }}</pre>

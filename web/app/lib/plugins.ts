@@ -49,6 +49,7 @@ export interface PluginCommand {
   plugin: string
   name: string
   description?: string
+  arg?: string
   run: (arg: string) => unknown
 }
 
@@ -175,6 +176,16 @@ function context(name: string, l: Loaded) {
     /** Open one of its panels beside the chat (`null` closes it). */
     openPanel(id: string | null): void {
       openPluginPanel(name, id)
+    },
+    /** The machine this page is talking to (`''` for the server serving the
+     *  page) and its HTTP base prefix (`''` or `/m/<machine>`). */
+    host: {
+      get machine(): string {
+        return rumu.target
+      },
+      get base(): string {
+        return rumu.base
+      },
     },
     session: {
       /** The session shown, and its main line. */

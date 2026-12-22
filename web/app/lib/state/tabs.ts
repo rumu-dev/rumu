@@ -23,6 +23,7 @@ export interface TabState {
   agentView: BranchId | null
   taskDetail: TaskId | null
   panelBack: BranchId | null
+  pluginPanel: { plugin: string; id: string } | null
 }
 
 /** The open tabs' states, for this page's life. */

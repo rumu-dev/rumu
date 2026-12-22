@@ -1,10 +1,8 @@
 <script setup lang="ts">
-// External plugins: each a command run in RUMU_HOME (or a directory under
-// it) that speaks rumu's stdio protocol. A saved plugin shows its status,
-// what it registers and the error it stopped with, and restarts from here.
-// A running plugin that gives a schema for its settings gets a form of them
-// here (one row per property); a change of settings alone reaches it without
-// a restart.
+// External plugins: explicit commands, installed npm packages (via pnpm), or
+// single files auto-discovered under `RUMU_HOME/plugins/`. Each can be enabled
+// or disabled, configured via its JSON Schema settings form, restarted, or
+// inspected (tools, hooks, `@rumu` mount, recent stderr logs).
 import { computed, onBeforeUnmount, reactive, ref, watchEffect } from 'vue'
 import { t } from '../../i18n'
 import { rumu } from '../../lib/api'
@@ -24,6 +22,7 @@ interface Form {
   name: string
   command: string
   cwd: string
+  enabled: boolean
   settings: Record<string, Value>
 }
 
@@ -41,15 +40,17 @@ interface Field {
 
 const plugins = computed(() => models.settings?.plugins ?? [])
 
-/** The open plugin's name; `''` adds one. */
+/** The open plugin's name; `''` adds a command plugin. */
 const editing = ref<string | null>(null)
 const form = reactive<Form>(blank())
 const pristine = ref('')
 const saved = computed(() => plugins.value.find((p) => p.name === editing.value) ?? null)
 const isNew = computed(() => editing.value === '')
+const isCommand = computed(() => isNew.value || saved.value?.source === 'command')
 const dirty = computed(() => JSON.stringify(form) !== pristine.value)
 const busy = ref(false)
 const pendingDelete = ref(false)
+const pkgSpec = ref('')
 
 watchEffect(() => (layout.settingsBusy = busy.value))
 onBeforeUnmount(() => (layout.settingsBusy = false))
@@ -64,7 +65,7 @@ watchEffect(() => {
 onBeforeUnmount(() => (layout.settingsTrail = []))
 
 function blank(): Form {
-  return { name: '', command: '', cwd: '', settings: {} }
+  return { name: '', command: '', cwd: '', enabled: true, settings: {} }
 }
 
 /** The fields the open plugin's schema describes. */
@@ -93,7 +94,15 @@ function open(p: PluginInfo | null): void {
   editing.value = p?.name ?? ''
   Object.assign(
     form,
-    p ? { name: p.name, command: joinArgs(p.command), cwd: p.cwd ?? '', settings: settingsOf(p) } : blank(),
+    p
+      ? {
+          name: p.name,
+          command: joinArgs(p.command),
+          cwd: p.cwd ?? '',
+          enabled: p.enabled,
+          settings: settingsOf(p),
+        }
+      : blank(),
   )
   pristine.value = JSON.stringify(form)
 }
@@ -111,7 +120,7 @@ const canSave = computed(
     !busy.value &&
     nameValid.value &&
     !nameTaken.value &&
-    splitArgs(form.command).length > 0 &&
+    (!isCommand.value || splitArgs(form.command).length > 0) &&
     (isNew.value || dirty.value),
 )
 
@@ -121,12 +130,39 @@ async function save(): Promise<void> {
   const name = form.name.trim()
   const ok = await editSettings('settings.set_plugin', {
     name,
-    command: splitArgs(form.command),
-    cwd: form.cwd.trim() || null,
+    ...(isCommand.value && {
+      command: splitArgs(form.command),
+      cwd: form.cwd.trim() || null,
+    }),
+    enabled: form.enabled,
     ...(fields.value.length && { settings: form.settings }),
   })
   const p = ok ? plugins.value.find((x) => x.name === name) : undefined
   if (p) open(p)
+  busy.value = false
+}
+
+async function toggleEnabled(p: PluginInfo, enabled: boolean): Promise<void> {
+  busy.value = true
+  await editSettings('settings.set_plugin_enabled', { name: p.name, enabled })
+  busy.value = false
+}
+
+async function installPkg(): Promise<void> {
+  const spec = pkgSpec.value.trim()
+  if (!spec || busy.value) return
+  busy.value = true
+  const ok = await editSettings('settings.install_plugin', { spec })
+  if (ok) pkgSpec.value = ''
+  busy.value = false
+}
+
+async function updatePkg(p: PluginInfo): Promise<void> {
+  if (busy.value) return
+  busy.value = true
+  const ok = await editSettings('settings.update_plugin', { name: p.name })
+  const fresh = ok ? plugins.value.find((x) => x.name === p.name) : undefined
+  if (fresh && editing.value === p.name) open(fresh)
   busy.value = false
 }
 
@@ -142,6 +178,11 @@ function restart(p: PluginInfo): void {
   void rumu.request('settings.restart_plugin', { name: p.name })
 }
 
+function summaryOf(p: PluginInfo): string {
+  if (p.package) return p.version ? `${p.package}@${p.version}` : p.package
+  return p.command.join(' ')
+}
+
 function statusClass(p: PluginInfo): string {
   return p.status === 'failed' ? 'text-danger' : p.status === 'running' ? 'text-ink-2' : 'text-ink-3'
 }
@@ -152,30 +193,56 @@ function statusClass(p: PluginInfo): string {
     <div class="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 pt-5 pb-6 sm:px-6">
       <Transition v-bind="SWAP" mode="out-in">
         <!-- the list -->
-        <div v-if="editing === null" class="flex flex-col gap-2">
-          <p v-if="!plugins.length" class="text-meta text-ink-3">{{ t('settings.noPlugins') }}</p>
-          <button
-            v-for="p in plugins"
-            :key="p.name"
-            type="button"
-            class="flex items-center gap-3 rounded-card border border-line-soft bg-surface px-3 py-2.5 text-left transition-colors hover:bg-surface-2"
-            @click="open(p)"
-          >
-            <span class="font-mono font-semibold text-ink">{{ p.name }}</span>
-            <span class="min-w-0 flex-1 truncate font-mono text-micro text-ink-3">{{
-              p.command.join(' ')
-            }}</span>
-            <span class="flex-none text-meta" :class="statusClass(p)">{{
-              t(`settings.plugin_${p.status}`)
-            }}</span>
-            <Icon name="chevron" :size="12" class="text-ink-3" />
-          </button>
-          <div class="flex items-center gap-2 pt-1">
-            <button type="button" class="btn" @click="open(null)">
+        <div v-if="editing === null" class="flex flex-col gap-3">
+          <div class="flex flex-col gap-2">
+            <p v-if="!plugins.length" class="text-meta text-ink-3">{{ t('settings.noPlugins') }}</p>
+            <div
+              v-for="p in plugins"
+              :key="p.name"
+              class="flex items-center gap-3 rounded-card border border-line-soft bg-surface px-3 py-2.5 transition-colors hover:bg-surface-2"
+            >
+              <button type="button" class="flex min-w-0 flex-1 items-center gap-3 text-left" @click="open(p)">
+                <span class="font-mono font-semibold text-ink">{{ p.name }}</span>
+                <span class="rounded-xs border border-line px-1 font-mono text-micro text-ink-3">{{
+                  t(`settings.pluginSource_${p.source}`)
+                }}</span>
+                <span class="min-w-0 flex-1 truncate font-mono text-micro text-ink-3">{{
+                  summaryOf(p)
+                }}</span>
+                <span class="flex-none text-meta" :class="statusClass(p)">{{
+                  t(`settings.plugin_${p.status}`)
+                }}</span>
+              </button>
+              <Switch
+                :model-value="p.enabled"
+                :label="p.name"
+                :disabled="busy"
+                @update:model-value="toggleEnabled(p, $event)"
+              />
+              <button type="button" class="icon-btn size-6 flex-none" @click="open(p)">
+                <Icon name="chevron" :size="12" class="text-ink-3" />
+              </button>
+            </div>
+          </div>
+
+          <form class="flex items-center gap-2 pt-1" @submit.prevent="installPkg">
+            <input
+              v-model="pkgSpec"
+              type="text"
+              class="min-w-0 flex-1 font-mono text-meta"
+              :placeholder="t('settings.pluginPackage')"
+              :disabled="busy"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button type="submit" class="btn" :disabled="busy || !pkgSpec.trim()">
+              {{ t('settings.installPlugin') }}
+            </button>
+            <button type="button" class="btn" :disabled="busy" @click="open(null)">
               <Icon name="plus" :size="13" />
               {{ t('settings.addPlugin') }}
             </button>
-          </div>
+          </form>
         </div>
 
         <!-- the plugin's form -->
@@ -196,29 +263,49 @@ function statusClass(p: PluginInfo): string {
             <span v-else-if="nameTaken" class="field-hint text-danger">{{ t('settings.mcpNameTaken') }}</span>
           </label>
 
-          <label class="flex flex-col gap-1.5">
-            <span class="field-label">{{ t('settings.mcp_command') }}</span>
-            <input
-              v-model="form.command"
-              type="text"
-              class="w-full font-mono text-meta"
-              placeholder="node plugins/dice/dist/index.js"
-              autocomplete="off"
-              spellcheck="false"
-            />
-          </label>
+          <div v-if="!isNew" class="flex items-center justify-between gap-3">
+            <span class="field-label">{{ t('settings.pluginEnabled') }}</span>
+            <Switch v-model="form.enabled" :label="t('settings.pluginEnabled')" />
+          </div>
 
-          <label class="flex flex-col gap-1.5">
-            <span class="field-label">{{ t('settings.pluginCwd') }}</span>
-            <input
-              v-model="form.cwd"
-              type="text"
-              class="w-full font-mono text-meta"
-              placeholder="RUMU_HOME"
-              autocomplete="off"
-              spellcheck="false"
-            />
-          </label>
+          <template v-if="isCommand">
+            <label class="flex flex-col gap-1.5">
+              <span class="field-label">{{ t('settings.mcp_command') }}</span>
+              <input
+                v-model="form.command"
+                type="text"
+                class="w-full font-mono text-meta"
+                placeholder="node plugins/dice/dist/index.js"
+                autocomplete="off"
+                spellcheck="false"
+              />
+            </label>
+
+            <label class="flex flex-col gap-1.5">
+              <span class="field-label">{{ t('settings.pluginCwd') }}</span>
+              <input
+                v-model="form.cwd"
+                type="text"
+                class="w-full font-mono text-meta"
+                placeholder="RUMU_HOME"
+                autocomplete="off"
+                spellcheck="false"
+              />
+            </label>
+          </template>
+
+          <div v-else-if="saved?.source === 'package'" class="flex items-center gap-3">
+            <span class="field-label">{{ t('settings.pluginPackage') }}</span>
+            <span class="min-w-0 flex-1 truncate font-mono text-meta text-ink-2">{{ summaryOf(saved) }}</span>
+            <button type="button" class="btn" :disabled="busy" @click="updatePkg(saved)">
+              {{ t('settings.pluginUpdate') }}
+            </button>
+          </div>
+
+          <div v-else-if="saved?.source === 'file'" class="flex flex-col gap-1">
+            <span class="field-label">{{ t('settings.pluginSource_file') }}</span>
+            <span class="font-mono text-meta text-ink-2">{{ saved.command.join(' ') }}</span>
+          </div>
 
           <!-- the settings its schema describes -->
           <div v-if="fields.length" class="flex flex-col gap-4">
@@ -273,7 +360,7 @@ function statusClass(p: PluginInfo): string {
                 class="icon-btn ml-auto size-7"
                 :title="t('settings.restart')"
                 :aria-label="t('settings.restart')"
-                :disabled="saved.status === 'starting'"
+                :disabled="saved.status === 'starting' || saved.status === 'disabled'"
                 @click="restart(saved)"
               >
                 <Icon name="regenerate" :size="13" :class="{ 'animate-spin': saved.status === 'starting' }" />
@@ -284,9 +371,15 @@ function statusClass(p: PluginInfo): string {
               class="max-h-48 overflow-auto rounded-control border border-danger/30 bg-danger-soft px-3 py-2 font-mono text-micro whitespace-pre-wrap text-danger"
               >{{ saved.error }}</pre>
             <div
-              v-if="saved.tools.length || saved.hooks.length"
+              v-if="saved.tools.length || saved.hooks.length || saved.mount"
               class="flex flex-wrap gap-1.5 font-mono text-micro"
             >
+              <span
+                v-if="saved.mount"
+                class="rounded-xs border border-brand/40 bg-brand/5 px-1 text-ink-2"
+                :title="`${t('settings.pluginMount')}: ${saved.mount.about}`"
+                >@rumu:/{{ saved.mount.root }}</span
+              >
               <span
                 v-for="tool in saved.tools"
                 :key="`t:${tool}`"
@@ -300,6 +393,12 @@ function statusClass(p: PluginInfo): string {
                 :title="t('settings.pluginHook')"
                 >{{ hook }}</span
               >
+            </div>
+            <div v-if="saved.logs?.length" class="flex flex-col gap-1 pt-1">
+              <span class="field-label">{{ t('settings.pluginLogs') }}</span>
+              <pre
+                class="max-h-40 overflow-auto rounded-control border border-line-soft bg-surface-2 px-3 py-2 font-mono text-micro whitespace-pre-wrap text-ink-2"
+                >{{ saved.logs.join('\n') }}</pre>
             </div>
           </div>
         </form>
@@ -319,7 +418,7 @@ function statusClass(p: PluginInfo): string {
         :can-save="canSave"
         :busy="busy"
         :discardable="dirty && !!saved"
-        :deletable="!!saved"
+        :deletable="!!saved && saved.source !== 'file'"
         :name="saved?.name"
         @save="save"
         @discard="saved && open(saved)"
