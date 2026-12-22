@@ -238,11 +238,12 @@ async fn recall_selector_inlines_selected_cards_and_skips_catalog() {
     assert_eq!(import.path, "deploy");
 
     // The selector saw both card descriptions in its system prompt.
-    let calls = host.role_calls.lock().unwrap();
-    assert_eq!(calls.len(), 1);
-    assert!(calls[0].1.contains("- self/deploy: k8s rollout"));
-    assert!(calls[0].1.contains("- self/other: unrelated note"));
-    drop(calls);
+    {
+        let calls = host.role_calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].1.contains("- self/deploy: k8s rollout"));
+        assert!(calls[0].1.contains("- self/other: unrelated note"));
+    }
 
     // The same revision is not imported twice.
     host.apply_output(
