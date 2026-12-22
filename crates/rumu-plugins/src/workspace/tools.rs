@@ -143,7 +143,7 @@ workspace on this branch — the colon separates the name from the path:\n\
 Name files the same way when you mention them to the user. \
 `bash` runs in the default workspace's root (or `workspace`'s), so relative paths match the file \
 tools. `list @rumu:/workspaces` lists this branch's workspaces; `invoke` `workspace.cd` \
-(`path: \"@rumu:/workspaces\"`, `args: { path, ssh? }`) switches to any local or ssh directory \
+(`args: { path, ssh? }`) switches to any local or ssh directory \
 without creating a project, and `workspace.use` on `@rumu:/workspaces/<name>` switches among \
 named workspaces. Read-only workspaces refuse writes and bash.\n\n\
 `@scratch` is this session's throwaway workspace on this machine, shared with its branches and \
@@ -279,8 +279,9 @@ struct InvokeArgs {
     /// the action's full name: `<type>.<action>` for one of rumu's
     /// (`task.kill`), `<server>/<tool>` for an MCP tool
     action: String,
-    /// the `@rumu` object it acts on (`@rumu:/tasks/<id>`); none for an MCP
-    /// tool
+    /// the `@rumu` object it acts on (`@rumu:/tasks/<id>`); optional for
+    /// actions on a fixed path (`session.create`, `workspace.cd`), none for an
+    /// MCP tool
     path: Option<String>,
     /// its arguments, per its schema
     args: Option<serde_json::Map<String, Value>>,
@@ -402,7 +403,8 @@ mounted decks' cards by default, or the `@rumu` subtree `scope` names — past c
             ToolSpec {
                 name: "invoke".into(),
                 description: "Run an action on an `@rumu` object: `action` is its full name \
-and `path` the object (`task.kill` on `@rumu:/tasks/<id>`); `list` an object for its actions \
+and `path` the object (`task.kill` on `@rumu:/tasks/<id>`; optional for fixed-path actions like \
+`session.create` and `workspace.cd`); `list` an object for its actions \
 and their arguments. An MCP tool is an action of its server: `action` is `<server>/<tool>`, \
 with no `path`."
                     .into(),
@@ -1183,13 +1185,19 @@ impl WorkspacePlugin {
             )));
         }
         let params = Value::Object(params);
-        let Some(path) = args.path else {
-            return Err(super::vfs::needs_path(&args.action));
-        };
-        let Target::Rumu { abs } = target_of(state, &path)? else {
-            return Err(ToolError::model(format!(
-                "`path` is the `{RUMU_WORKSPACE}` object an action acts on (`{RUMU_WORKSPACE}:/tasks/<id>`)"
-            )));
+        let abs = match args.path {
+            Some(path) => {
+                let Target::Rumu { abs } = target_of(state, &path)? else {
+                    return Err(ToolError::model(format!(
+                        "`path` is the `{RUMU_WORKSPACE}` object an action acts on (`{RUMU_WORKSPACE}:/tasks/<id>`)"
+                    )));
+                };
+                abs
+            }
+            None => match super::vfs::default_path(&args.action) {
+                Some(path) => Utf8UnixPathBuf::from(path),
+                None => return Err(super::vfs::needs_path(&args.action)),
+            },
         };
         let (node, at) = self.route(&abs, state, cx)?;
         if let Some(out) = super::vfs::invoke_mounted(&at, &args.action, params.clone()).await {

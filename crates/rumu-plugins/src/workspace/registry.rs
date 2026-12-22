@@ -44,7 +44,7 @@ impl Node for WorkspacesDir {
     fn doc(&self, _at: &At<'_>) -> &'static str {
         "Workspaces available on this branch: the project's workspaces, any ad-hoc working \
          directory (`cwd`), `@scratch`, and `@rumu`; `*` marks this branch's default. Run \
-         `invoke` `workspace.cd` with `{ path, ssh? }` on `@rumu:/workspaces` to work in any \
+         `invoke` `workspace.cd` with `{ path, ssh? }` to work in any \
          local or ssh directory without creating a project, or `workspace.use` on \
          `@rumu:/workspaces/<name>` to switch among named workspaces. A project's own workspaces \
          are edited via `workspaces:` in its `@rumu:/decks/<name>`."

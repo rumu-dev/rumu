@@ -314,7 +314,7 @@ the catalog lists the cards.",
             .collect();
         if !others.is_empty() {
             text.push_str(&format!(
-                "\n\nOther assistants (`session.create` on `@rumu:/sessions` takes the id as `assistant`): {}.",
+                "\n\nOther assistants (`session.create` takes the id as `assistant`): {}.",
                 others.join(", ")
             ));
         }

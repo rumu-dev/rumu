@@ -288,7 +288,7 @@ impl rumu_core::Plugin for AskPlugin {
 answers. Use it when you need a decision or a fact only the user has, not to ask leave for an \
 action. Offer `options` when the likely answers are known (a short label, with a description \
 when the label needs one; put a recommended option first); the user can always answer in their \
-own words instead. If nobody answers within `timeout`, you get told and go on without them. To have another assistant do something, `invoke` `session.create` on `@rumu:/sessions`.\n\n\
+own words instead. If nobody answers within `timeout`, you get told and go on without them. To have another assistant do something, `invoke` `session.create`.\n\n\
 Answers are not saved: if one will matter later, write it into a card yourself."
                         .into(),
                     schema: tool_schema::<AskArgs>(),

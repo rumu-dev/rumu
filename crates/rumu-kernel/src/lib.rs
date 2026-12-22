@@ -86,8 +86,8 @@ sets where it runs:\n\
 - \"fresh\" (default): a clean branch of this session that sees only the task; any `model`.\n\
 - \"fork\": continues from this exact point and sees everything you see; it stays on this \
 model, only `effort` may change.\n\
-To hand work to a session of its own (yours or another assistant's), `invoke` `session.create` on \
-`@rumu:/sessions` instead.\n\
+To hand work to a session of its own (yours or another assistant's), `invoke` `session.create` \
+instead.\n\
 `workspaces` restricts which workspaces it may use (omit for all). `model` is one of \
 `@rumu:/models`: an alias (`rumu/<name>`) or a provider's model. Use for open-ended work whose details don't need to stay here."
             .into(),

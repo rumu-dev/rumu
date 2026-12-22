@@ -169,7 +169,7 @@ function callFull(name: string, call: Call, ws: string | null): string {
     case 'agent':
       return str('task')
     default:
-      return isAction(name) ? str('path') : argSummary(call)
+      return isAction(name) ? str('path') || argSummary(call) : argSummary(call)
   }
 }
 
@@ -210,7 +210,7 @@ function callShort(name: string, call: Call): string {
       return preview(str('task'), 40)
     default:
       // An action's object: the last part of its path (`t-1a2b` for a task).
-      return isAction(name) ? baseName(str('path')) : preview(argSummary(call), 40)
+      return isAction(name) && str('path') ? baseName(str('path')) : preview(argSummary(call), 40)
   }
 }
 

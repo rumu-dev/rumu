@@ -438,7 +438,15 @@ impl Llm for SelfLlm {
         if first_user(nodes).starts_with("You sent this to yourself") {
             return Ok(LlmResponse::text("done on my own"));
         }
-        Ok(starter(nodes, json!({ "prompt": "tidy up" })))
+        // Omit `path` here to cover `session.create`'s default `@rumu:/sessions`.
+        match (results(nodes), last_result(nodes)) {
+            (0, _) => Ok(LlmResponse::calls([ToolCall::new(
+                "c1",
+                "invoke",
+                json!({ "action": "session.create", "args": { "prompt": "tidy up" } }),
+            )])),
+            _ => Ok(starter(nodes, json!({ "prompt": "tidy up" }))),
+        }
     }
 }
 

@@ -300,6 +300,16 @@ pub(super) fn not_here(action: &str, abs: &Utf8UnixPath, node: &dyn Node) -> Too
     }
 }
 
+/// The sole `@rumu` path of an action on a fixed route (one with no route
+/// parameters, e.g. `session.create` on `/sessions` or `workspace.cd` on
+/// `/workspaces`), so `invoke` may omit `path`.
+pub(super) fn default_path(action: &str) -> Option<&'static str> {
+    ACTIONS
+        .iter()
+        .find(|(s, _)| s.name == action)
+        .and_then(|(_, path)| (!path.contains('{')).then_some(*path))
+}
+
 /// The refusal of a rumu action without a `path`.
 pub(super) fn needs_path(action: &str) -> ToolError {
     match ACTIONS.iter().find(|(s, _)| s.name == action) {

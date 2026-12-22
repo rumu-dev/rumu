@@ -4271,10 +4271,28 @@ async fn invoke_runs_declared_actions_and_explains_the_rest() {
             out.content.text
         );
     };
-    // No path: it says what the action acts on.
+    // No path: an action on a parameterized route says what it acts on.
     refused(
         invoke(json!({ "action": "task.kill" })).await.unwrap(),
         "`task.kill` needs `path`: the `@rumu:/tasks/<id>` it acts on",
+    );
+    // An action on a fixed path defaults to that path when `path` is omitted,
+    // and still rejects a wrong explicit `path`.
+    refused(
+        invoke(json!({ "action": "session.create", "args": { "prompt": "" } }))
+            .await
+            .unwrap(),
+        "session.create: `prompt` must not be empty",
+    );
+    refused(
+        invoke(json!({
+            "action": "session.create",
+            "path": "@rumu:/tasks/t1",
+            "args": { "prompt": "hi" }
+        }))
+        .await
+        .unwrap(),
+        "`session.create` acts on `@rumu:/sessions`; `@rumu:/tasks/t1` has `task.kill`, `task.update`",
     );
     // The wrong object: what it acts on, and what this one has.
     refused(
@@ -5534,7 +5552,8 @@ async fn workspace_listing_reads_and_ad_hoc_cd() {
         out.content.text
     );
 
-    // `workspace.cd` switches to an ad-hoc directory without creating a project.
+    // `workspace.cd` switches to an ad-hoc directory without creating a project
+    // (`path` may be omitted since it acts on the fixed `@rumu:/workspaces`).
     let ad_hoc_dir = home.path().join("tmp-work");
     std::fs::create_dir(&ad_hoc_dir).unwrap();
     let out = plugin
@@ -5542,7 +5561,6 @@ async fn workspace_listing_reads_and_ad_hoc_cd() {
             "invoke",
             json!({
                 "action": "workspace.cd",
-                "path": "@rumu:/workspaces",
                 "args": { "path": ad_hoc_dir.to_string_lossy() }
             }),
             &cx,
