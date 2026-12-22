@@ -219,7 +219,7 @@ fn run_ctx(
     let outcome = loop {
         // Check cancel/deadline between jobs too: a self-rescheduling
         // microtask loop must not be able to spin past the timeout.
-        while !interrupted(cancel, deadline) && ctx.execute_pending_job() {}
+        while !interrupted(cancel, deadline) && ctx.drain_jobs().is_err() {}
         match promise.state() {
             PromiseState::Resolved => {
                 let out = match promise.result::<String>() {
