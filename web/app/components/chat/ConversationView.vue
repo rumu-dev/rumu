@@ -756,17 +756,27 @@ function promptOf(i: number): Node | null {
   return null
 }
 
-/** The last prompt when it has no assistant group after it and earlier reply
- *  variants exist to switch back to (a regenerated reply that failed or
- *  stopped before producing a body). */
+/** The last prompt when no assistant group follows it: its reply failed, was
+ *  refused or stopped before writing an assistant node, so there is no group
+ *  to carry the variant switcher. */
 const trailingPrompt = computed<Node | null>(() => {
   if (view.sub || branchBusy.value || hasLater.value) return null
   for (let i = timeline.value.length - 1; i >= 0; i--) {
     const e = timeline.value[i]!
     if (e.kind === 'group') return null
-    if (e.kind === 'user') return siblingAlternatives(e.node.id).length > 1 ? e.node : null
+    if (e.kind === 'user') return e.node
   }
   return null
+})
+
+/** Whether that prompt has variants to switch between: other replies to it
+ *  (`parentId` is the prompt), or other takes of the prompt itself, such as
+ *  the conversation an edited / rewound message replaced (its parent, with
+ *  the `forkPoint` walk). */
+const trailingVariants = computed(() => {
+  const p = trailingPrompt.value
+  if (!p) return false
+  return siblingAlternatives(p.id).length > 1 || siblingAlternatives(p.parent).length > 1
 })
 
 /** The rail's fixed jumps: to the very top of the line, loading its start
@@ -894,10 +904,15 @@ function jumpTo(i: number, smooth = true): void {
         <!-- the reply this branch still owes (its last exchange failed), and
              the variant switcher when a regenerated reply failed or stopped
              without an assistant group of its own -->
-        <div v-if="owedReply || trailingPrompt" class="flex flex-col gap-1.5">
+        <div v-if="owedReply || trailingVariants" class="flex flex-col gap-1.5">
           <ErrorRow v-if="owedReply" :owed="owedReply" />
-          <div v-if="trailingPrompt" v-enter="'enter-fade'" class="flex min-h-6 items-center justify-end">
+          <div
+            v-if="trailingVariants && trailingPrompt"
+            v-enter="'enter-fade'"
+            class="flex min-h-6 items-center justify-end"
+          >
             <BranchSwitcher :parent-id="trailingPrompt.id" />
+            <BranchSwitcher :parent-id="trailingPrompt.parent" />
           </div>
         </div>
       </div>
