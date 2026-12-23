@@ -23,7 +23,7 @@ import {
 } from '../../lib/machines'
 import { isUnseen, openSession, sessionStatus, startSessionIn, state } from '../../lib/store'
 import { tabs } from '../../lib/state/tabs'
-import { focusTarget, toast } from '../../lib/state/ui'
+import { focusTarget, sidebarTarget, toast } from '../../lib/state/ui'
 import type { Assistant, Project } from '../../lib/types'
 import Icon from '../ui/Icon.vue'
 import Modal from '../ui/Modal.vue'
@@ -210,13 +210,18 @@ function pick(item: Item | undefined): void {
   layout.sidebarOpen = false
   if (item.kind !== 'session') {
     // a new session with it, on its machine (as the sidebar's + does)
-    void switchMachine(item.machine).then(() =>
-      item.kind === 'project' ? startSessionIn(item.p.id) : startSessionIn(null, item.a.id),
-    )
+    void switchMachine(item.machine).then(() => {
+      if (item.kind === 'project') startSessionIn(item.p.id)
+      else startSessionIn(null, item.a.id)
+      sidebarTarget.value = { group: item.kind === 'project' ? item.p.id : item.a.id, machine: item.machine }
+    })
     return
   }
-  if (item.hit) focusTarget.value = { session: item.s.id, node: item.hit.node }
-  void openSession(item.s.id)
+  const { id } = item.s
+  if (item.hit) focusTarget.value = { session: id, node: item.hit.node }
+  void openSession(id).then((ok) => {
+    if (ok) sidebarTarget.value = { session: id }
+  })
 }
 
 function onKey(e: KeyboardEvent): void {

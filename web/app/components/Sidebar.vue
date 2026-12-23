@@ -57,11 +57,12 @@ import { mountedCardCount } from '../lib/cards'
 import type { Project } from '../lib/types'
 import { layout } from '../lib/layout'
 import { copyAddress, sessionAddress } from '../lib/links'
+import { prefersReduced } from '../lib/motion'
 import { openPage, sheetOf, type Page } from '../lib/router'
 import { landingWritten } from '../lib/state/drafts'
 import { models } from '../lib/state/models'
 import { prefs } from '../lib/state/prefs'
-import { requestComposerFocus } from '../lib/state/ui'
+import { requestComposerFocus, sidebarTarget } from '../lib/state/ui'
 import { relTime } from '../lib/util'
 import AssistantAvatar from './brand/AssistantAvatar.vue'
 import ProjectSeal from './brand/ProjectSeal.vue'
@@ -385,6 +386,8 @@ function viewClass(group: Group): string {
 /** The list scrolls apart in each view, as if each had its own. */
 const scroller = ref<{ $el: HTMLElement } | null>(null)
 const scrolled: Record<string, number> = {}
+/** The height its foot fades over (`.scroll-fade-b`). */
+const LIST_FADE = 20
 
 /** After a group sheds rows (folding, or "show less" from its header), keep
  *  its header in view: a sticky header clicked deep inside a long group
@@ -398,6 +401,43 @@ function keepHeaderInView(group: Group): void {
     if (by < 0) list.scrollTop += by
   })
 }
+
+/** An element's top in the page's layout. Unlike its rect it leaves out
+ *  transforms, so a group or row still sliding reads as where it will land. */
+function layoutTop(el: HTMLElement): number {
+  let top = 0
+  for (let at: Element | null = el; at instanceof HTMLElement; at = at.offsetParent) top += at.offsetTop
+  return top
+}
+
+/** Bring what the search opened into view, by the least scroll that shows it
+ *  clear of the group's sticky header and the list's faded foot. A new
+ *  session unfolds its group, as the header's + does; an opened one leaves a
+ *  group folded by hand as it is and shows its header. The "needs you" list
+ *  stays put. */
+watch(sidebarTarget, async (target) => {
+  if (!target) return
+  const isNew = 'group' in target
+  const key = isNew
+    ? keyOn(target.machine, target.group)
+    : groups.value.find(
+        (g) => g.kind !== 'attention' && g.sessions.some((row) => row.s.id === target.session),
+      )?.key
+  if (key === undefined) return
+  if (isNew) prefs.collapsedProjects[key] = false
+  await nextTick()
+  const list = scroller.value?.$el
+  const section = list?.querySelector<HTMLElement>(`[data-group="${CSS.escape(key)}"]`)
+  if (!list?.clientHeight || !section || prefs.sidebarView !== 'all') return
+  const head = section.firstElementChild as HTMLElement
+  const row = section.querySelector<HTMLElement>('[aria-current="page"]')
+  const start = layoutTop(section) - layoutTop(list)
+  const rowTop = row ? layoutTop(row) - layoutTop(list) : start
+  const top = isNew || !row ? start : rowTop - head.offsetHeight
+  const bottom = rowTop + (row ?? head).offsetHeight + LIST_FADE
+  const to = Math.min(top, Math.max(list.scrollTop, bottom - list.clientHeight))
+  if (to !== list.scrollTop) list.scrollTo({ top: to, behavior: prefersReduced() ? 'auto' : 'smooth' })
+})
 
 watch(
   () => prefs.sidebarView,

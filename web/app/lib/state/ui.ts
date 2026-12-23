@@ -33,6 +33,11 @@ watch(
   },
 )
 
+/** What the search just opened, for the sidebar to scroll to: a project's or
+ *  assistant's group on `machine` holding the new session, or the open
+ *  session's row. Set anew each time, so asking twice reveals twice. */
+export const sidebarTarget = shallowRef<{ group: string; machine: string } | { session: string } | null>(null)
+
 /** Put the caret in the composer: returning home from the sidebar should land
  *  the user in the writing box, not on the button they just clicked. */
 export function requestComposerFocus(): void {
