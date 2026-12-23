@@ -49,9 +49,11 @@ import { onSettingsUpdated, refreshSettings } from './models'
 import type { SettingsInfo } from '../generated/SettingsInfo'
 import { refreshLibrary } from './library'
 import { refreshProjects } from './projects'
-import { loadHead, loadPath } from './tree'
+import { isSubBranch } from './derived'
+import { loadHead, loadPath, recordBranch } from './tree'
 import { toast } from './ui'
 import { LIVE_CHARS, appendTaskOutput, clipLive, resyncTaskWatch } from './taskOutput'
+import { resyncBranchWatch } from './branchWatch'
 import { t } from '../../i18n'
 import { notifyStatus, onNotifyClick } from '../notify'
 
@@ -107,13 +109,15 @@ function onNodeAppended(p: NodeAppendedPush): void {
     if (state.page?.page === 'decks') void refreshLibrary()
   }
   if (state.sessionId && node.session === state.sessionId) {
+    const sub = isSubBranch(branch)
+    const store = sub ? state.subNodes : state.nodes
     // The main line's window loads from the end back: a node off what is
     // loaded (a side question asked in another tab about a message not
     // loaded here) comes with its stretch instead. A sub-agent's nodes
     // come regardless; its panel loads the rest.
-    const unplaced =
-      !!node.parent && !state.nodes[node.parent] && state.branches[branch]?.kind.type !== 'agent'
-    if (node.body.type === 'assistant' && !state.nodes[node.id]) {
+    const hasParent = !node.parent || !!state.nodes[node.parent] || (sub && !!state.subNodes[node.parent])
+    const unplaced = !hasParent && state.branches[branch]?.kind.type !== 'agent'
+    if (node.body.type === 'assistant' && !store[node.id]) {
       const u = node.body.usage
       state.usage.calls++
       state.usage.input += u.prompt_tokens
@@ -128,7 +132,7 @@ function onNodeAppended(p: NodeAppendedPush): void {
       }
     }
     if (!unplaced) {
-      state.nodes[node.id] = node
+      store[node.id] = node
       // A node extending a branch's head grows its path live (the active
       // one, or a sub-agent open beside it).
       const b = state.branches[branch]
@@ -216,7 +220,7 @@ function onTaskProgress(p: TaskProgressPush): void {
 function onBranchUpdated(p: BranchUpdatedPush): void {
   if (state.sessionId && p.branch.session === state.sessionId) {
     const old = state.branches[p.branch.id]
-    state.branches[p.branch.id] = p.branch
+    recordBranch(p.branch)
     // A head moved rather than grown (a variant picked, an edit — maybe in
     // another tab): the shown path's state is another one.
     const moved = old && old.head !== p.branch.head && state.nodes[p.branch.head]?.parent !== old.head
@@ -414,6 +418,7 @@ export function startApp(): void {
     if (switched) {
       if (state.page?.page === 'decks') void refreshLibrary()
       resyncTaskWatch()
+      resyncBranchWatch()
       state.booting = false
       return
     }
@@ -424,6 +429,7 @@ export function startApp(): void {
     // A new connection gets every push until told otherwise.
     if (!target) watchSession(null)
     resyncTaskWatch()
+    resyncBranchWatch()
     try {
       if (target && !(await openSession(target, { history: 'none' }))) {
         state.view = 'chat'

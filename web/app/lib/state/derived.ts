@@ -32,18 +32,49 @@ export const currentBranch = computed<Branch | null>(() =>
  *  path is tens of thousands of nodes). */
 export const WALK_LIMIT = 1_000_000
 
+/** Look up a loaded node across main-line (`state.nodes`) and sub-agent
+ *  (`state.subNodes`) stores. Main-line-only derivations read `state.nodes`
+ *  directly so they never depend on sub-agent traffic. */
+export function nodeById(id: NodeId | null | undefined): Node | undefined {
+  if (!id) return undefined
+  return state.nodes[id] ?? state.subNodes[id]
+}
+
+/** Whether `branch` stores its own nodes in `state.subNodes` rather than
+ *  `state.nodes` (sub-agents and side questions asked off sub-agents). */
+export function isSubBranch(branch: BranchId | null | undefined): boolean {
+  if (!branch) return false
+  let b = state.branches[branch]
+  for (let guard = 0; b && guard++ < 100;) {
+    if (b.kind.type === 'agent') return true
+    if (b.kind.type === 'side') b = state.branches[b.kind.parent_branch]
+    else return false
+  }
+  return false
+}
+
 /** root → head of `b`, as far as it is loaded (the main line: up to
  *  `state.lineEnd` when that is set); with `stop`, only the nodes after
  *  that one. */
 export function pathOf(b: Branch | null | undefined, stop?: NodeId | null): Node[] {
   if (!b) return []
   const out: Node[] = []
-  let cur: NodeId | null | undefined = b.id === state.mainBranch && state.lineEnd ? state.lineEnd : b.head
+  const isMain = b.id === state.mainBranch
+  let cur: NodeId | null | undefined = isMain && state.lineEnd ? state.lineEnd : b.head
   let guard = 0
-  while (cur && cur !== stop && state.nodes[cur] && guard++ < WALK_LIMIT) {
-    const n: Node = state.nodes[cur]
-    out.push(n)
-    cur = n.parent
+  if (isMain) {
+    while (cur && cur !== stop && state.nodes[cur] && guard++ < WALK_LIMIT) {
+      const n: Node = state.nodes[cur]
+      out.push(n)
+      cur = n.parent
+    }
+  } else {
+    while (cur && cur !== stop && guard++ < WALK_LIMIT) {
+      const n: Node | undefined = state.subNodes[cur] ?? state.nodes[cur]
+      if (!n) break
+      out.push(n)
+      cur = n.parent
+    }
   }
   return out.reverse()
 }
@@ -104,8 +135,8 @@ export function callsOf(nodes: Node[]): Map<string, { call: ToolCallLike; node: 
 export const callsOnPath = computed(() => callsOf(pathNodes.value))
 type ToolCallLike = { call_id: string; name: string; args: unknown }
 
-/** Every call in the loaded tree, by call_id. */
-const callsInTree = computed(() => {
+/** Every call in the main-line tree, by call_id. */
+const callsInMain = computed(() => {
   const map = new Map<string, ToolCallLike>()
   for (const n of Object.values(state.nodes)) {
     if (n.body.type !== 'assistant') continue
@@ -114,8 +145,19 @@ const callsInTree = computed(() => {
   return map
 })
 
+/** Every call in loaded sub-agent trees, by call_id (computed separately so
+ *  sub-agent updates never invalidate `callsInMain`). */
+const callsInSub = computed(() => {
+  const map = new Map<string, ToolCallLike>()
+  for (const n of Object.values(state.subNodes)) {
+    if (n.body.type !== 'assistant') continue
+    for (const c of n.body.tool_calls) map.set(c.call_id, c)
+  }
+  return map
+})
+
 export function callById(call_id: string): ToolCallLike | null {
-  return callsInTree.value.get(call_id) ?? null
+  return callsInMain.value.get(call_id) ?? callsInSub.value.get(call_id) ?? null
 }
 
 export const mainDelta = computed<DeltaBuffer | null>(() =>
@@ -183,13 +225,14 @@ export interface SiblingAlternative {
   current: boolean
 }
 
-/** Nodes a sub-agent or side question added (each such branch's own, head
- *  up to the node it forked from, as far as they are loaded): not part of
- *  the main line, so never a variant of it. */
+/** Nodes of side questions asked off the main line (stored in `state.nodes`
+ *  alongside it): not part of the main line, so never a variant of it.
+ *  Sub-agents live in `state.subNodes` and never enter `state.nodes`. */
 const offLine = computed<Set<NodeId>>(() => {
   const off = new Set<NodeId>()
-  for (const b of Object.values(state.branches)) {
-    if (b.kind.type === 'main') continue
+  for (const id of state.mainSideBranches) {
+    const b = state.branches[id]
+    if (!b) continue
     let cur: NodeId | null | undefined = b.head
     let guard = 0
     while (cur && cur !== b.forked_from && state.nodes[cur] && guard++ < WALK_LIMIT) {

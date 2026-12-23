@@ -6,7 +6,7 @@
 // and follows new rows while you are there.
 import { computed, nextTick, reactive, ref, watch, watchEffect } from 'vue'
 import { t } from '../../i18n'
-import { ensureAgentNodes, ensureFullPath, pathNodes, state, trace } from '../../lib/store'
+import { ensureAgentNodes, ensureFullPath, pathNodes, state, trace, useBranchWatch } from '../../lib/store'
 import type { TraceKind } from '../../lib/store'
 import TraceRows from './TraceRows.vue'
 
@@ -15,9 +15,14 @@ const KINDS: TraceKind[] = ['user', 'assistant', 'tool', 'note', 'marker']
 const open = reactive(new Set<string>())
 const hidden = reactive(new Set<TraceKind>())
 
+const openAgents = computed(() =>
+  [...open].filter((key) => key.startsWith('agent:')).map((key) => key.slice('agent:'.length)),
+)
+// Watch opened sub-agent rows so live nodes stream in while expanded.
+useBranchWatch(() => openAgents.value)
 // The tree leaves sub-agents' nodes out: an open agent row fetches its own.
 watchEffect(() => {
-  for (const key of open) if (key.startsWith('agent:')) void ensureAgentNodes(key.slice('agent:'.length))
+  for (const id of openAgents.value) void ensureAgentNodes(id)
 })
 // The whole main line, not only its loaded end.
 void ensureFullPath()
@@ -31,6 +36,9 @@ function toggleKind(k: TraceKind): void {
 const calls = computed(() => {
   const map = new Map<string, string>()
   for (const n of Object.values(state.nodes)) {
+    if (n.body.type === 'assistant') for (const c of n.body.tool_calls) map.set(c.call_id, c.name)
+  }
+  for (const n of Object.values(state.subNodes)) {
     if (n.body.type === 'assistant') for (const c of n.body.tool_calls) map.set(c.call_id, c.name)
   }
   return map

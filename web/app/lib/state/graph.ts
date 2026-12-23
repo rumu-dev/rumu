@@ -24,7 +24,7 @@ import type {
 import { pathNodes } from './derived'
 import { showView } from './sessions'
 import { state } from './state'
-import { goToTurn } from './tree'
+import { goToTurn, refreshUsage } from './tree'
 import { focusTarget } from './ui'
 
 /** The graph of the open session, once fetched. */
@@ -41,6 +41,7 @@ export async function loadGraph(): Promise<void> {
   const session = state.sessionId
   if (!session) return
   const mine = ++seq
+  void refreshUsage(session)
   try {
     const data = await rumu.request<SessionGraph>('session.graph', { session })
     if (mine !== seq) return

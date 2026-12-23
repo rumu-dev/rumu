@@ -95,26 +95,30 @@ function fromSnapshot(live: LiveTurn, early: LlmDeltaPush[]): DeltaBuffer {
   return buf
 }
 
+/** Merge a single branch's live turn snapshot (from `branch.watch` or
+ *  `branch.nodes`) with any deltas already buffered. */
+export function applyLiveSnapshot(id: BranchId, live: LiveTurn | null | undefined): void {
+  state.busy[id] = !!live
+  if (live?.compacting) {
+    const { before, elapsed, tokens = 0 } = live.compacting
+    state.compacting[id] = { since: Date.now() - elapsed, before, tokens }
+  } else delete state.compacting[id]
+  if (!live) {
+    delete state.pendingTurn[id]
+    delete state.deltas[id]
+    return
+  }
+  if (live.seq) delete state.pendingTurn[id]
+  const prev = state.deltas[id]
+  // A buffer that saw its whole stream and is ahead of the snapshot stays.
+  if (prev && !prev.early && prev.seq >= live.seq) return
+  if (live.seq || prev?.early) state.deltas[id] = fromSnapshot(live, prev?.early ?? [])
+}
+
 /** Sync the busy flags, streaming buffers and compactions under way of a
  *  freshly loaded tree's branches with the server's running turns. */
 export function syncLive(tree: SessionTreeResult): void {
   for (const b of tree.branches) {
-    const id: BranchId = b.id
-    const live = tree.live[id]
-    state.busy[id] = !!live
-    if (live?.compacting) {
-      const { before, elapsed, tokens = 0 } = live.compacting
-      state.compacting[id] = { since: Date.now() - elapsed, before, tokens }
-    } else delete state.compacting[id]
-    if (!live) {
-      delete state.pendingTurn[id]
-      delete state.deltas[id]
-      continue
-    }
-    if (live.seq) delete state.pendingTurn[id]
-    const prev = state.deltas[id]
-    // A buffer that saw its whole stream and is ahead of the snapshot stays.
-    if (prev && !prev.early && prev.seq >= live.seq) continue
-    if (live.seq || prev?.early) state.deltas[id] = fromSnapshot(live, prev?.early ?? [])
+    applyLiveSnapshot(b.id, tree.live[b.id])
   }
 }

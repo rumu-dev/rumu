@@ -7,8 +7,9 @@
 // Back returns. A sub-agent's stats are the same view over its own nodes
 // (`&agent=`); each scope lists the sub-agents it started, and the whole
 // session (every branch) closes it as one line.
-import { computed, watchEffect } from 'vue'
+import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { t } from '../../i18n'
+import { rumu } from '../../lib/api'
 import { modelByRef } from '../../lib/state/models'
 import { pathOf } from '../../lib/state/derived'
 import {
@@ -16,10 +17,12 @@ import {
   ensureFullPath,
   openAgentView,
   pathNodes,
+  refreshUsage,
   repliesOf,
   showStats,
   state,
   summarize,
+  useBranchWatch,
 } from '../../lib/store'
 import type { ReplyStat } from '../../lib/store'
 import type { Branch, BranchId } from '../../lib/types'
@@ -34,11 +37,38 @@ const agent = computed<Branch | null>(() => {
   const b = state.viewAgent ? state.branches[state.viewAgent] : undefined
   return b?.kind.type === 'agent' ? b : null
 })
-// The tree leaves sub-agents' nodes out, and a replaced tree drops them.
-watchEffect(() => {
-  const id = agent.value?.id
-  if (id && !state.agentNodes[id]) void ensureAgentNodes(id)
+// Watch the sub-agent being inspected (when any) so live updates flow in,
+// and fetch its nodes (the tree leaves them out, and a replaced tree drops them).
+useBranchWatch(() => (agent.value ? [agent.value.id] : []))
+watch(
+  [() => agent.value?.id, () => state.agentNodes[agent.value?.id ?? '']],
+  ([id, status]) => {
+    if (id && !status) void ensureAgentNodes(id)
+  },
+  { immediate: true },
+)
+// Refresh session & sub-agent usage totals when entering stats or when a
+// branch finishes a turn (unwatched sub-agents do not push every assistant node).
+let usageTimer: ReturnType<typeof setTimeout> | undefined
+const soonUsage = (): void => {
+  usageTimer ??= setTimeout(() => {
+    usageTimer = undefined
+    void refreshUsage()
+  }, 500)
+}
+let offTurnDone: (() => void) | null = null
+onMounted(() => {
+  void refreshUsage()
+  offTurnDone = rumu.onPush('turn.done', () => soonUsage())
 })
+onBeforeUnmount(() => {
+  offTurnDone?.()
+  clearTimeout(usageTimer)
+})
+watch(
+  () => state.sessionId,
+  () => void refreshUsage(),
+)
 // Every reply of the main line, not only its loaded end.
 void ensureFullPath()
 const loading = computed(() => !!agent.value && state.agentNodes[agent.value.id] !== 'loaded')

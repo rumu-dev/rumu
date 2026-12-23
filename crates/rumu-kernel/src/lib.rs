@@ -327,7 +327,7 @@ impl Kernel {
         // reports them to their owner.
         let (registry, _) = registry::Registry::build(plugins, &workspaces.all_workspaces());
 
-        let (tx, _rx) = broadcast::channel(1024);
+        let (tx, _rx) = broadcast::channel(8192);
         let (post_tx, post_rx) = mpsc::unbounded_channel();
         let kernel = Arc::new(Self {
             store,
@@ -453,6 +453,22 @@ impl Kernel {
                 "projects": self.workspaces.projects(),
             }),
         );
+    }
+
+    /// What `branch`'s running loop has streamed so far (and any compaction
+    /// under way), or `None` when no loop is running there.
+    pub fn live_turn(&self, branch: &BranchId) -> Option<Streamed> {
+        let inner = self.inner.lock().unwrap();
+        if !inner.running.contains_key(branch) {
+            return None;
+        }
+        let mut streamed = inner.streaming.get(branch).cloned().unwrap_or_default();
+        streamed.compacting = inner.compacting.get(branch).map(|c| LiveCompaction {
+            before: c.before,
+            elapsed: c.since.elapsed().as_millis() as u64,
+            tokens: c.tokens,
+        });
+        Some(streamed)
     }
 
     /// The branches of `session` with a running loop, each with what its
@@ -1096,7 +1112,10 @@ impl Kernel {
             self.push_session(session);
         }
 
-        self.push("branch.updated", json!({ "branch": b }));
+        // `node.appended` already tells watched clients the new head; flag
+        // this `branch.updated` as head-only so unwatched branch filters can
+        // drop it while still forwarding creations, status changes and moves.
+        self.push("branch.updated", json!({ "branch": b, "appended": true }));
         Ok(node)
     }
 

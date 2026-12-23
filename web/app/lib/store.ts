@@ -11,6 +11,7 @@
 
 export { state } from './state/state'
 export { clipLive, taskOutput, useTaskWatch } from './state/taskOutput'
+export { useBranchWatch } from './state/branchWatch'
 export type { DeltaBuffer, RetryState, Toast } from './state/state'
 export type { CardWindow } from './state/state'
 
@@ -83,6 +84,7 @@ export {
   findAgentChild,
   loadEarlier,
   moveHead,
+  refreshUsage,
   scriptAgents,
 } from './state/tree'
 export type { OpenHistory, PromptAttachment } from './state/sessions'

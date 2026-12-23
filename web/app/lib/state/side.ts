@@ -16,6 +16,7 @@ import { t } from '../../i18n'
 import type { Branch, BranchId, ModelUse, Node, Quote } from '../types'
 import { state } from './state'
 import { models } from './models'
+import { recordBranch } from './tree'
 import { toast } from './ui'
 
 export interface Aside {
@@ -132,7 +133,7 @@ export async function askSide(a: Aside, text: string, extras: AskExtras = {}): P
       ...params,
       quote: a.card.quote,
     })
-    state.branches[res.branch.id] ??= res.branch
+    if (!state.branches[res.branch.id]) recordBranch(res.branch)
     a.card.branch = res.branch.id
     a.card.quote = null
     return true

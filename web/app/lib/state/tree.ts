@@ -17,15 +17,31 @@ import type {
   TurnCounts,
 } from '../types'
 import { state } from './state'
-import { hasEarlier, pathNodes } from './derived'
-import { syncLive } from './stream'
+import { hasEarlier, isSubBranch, pathNodes } from './derived'
+import { applyLiveSnapshot, syncLive } from './stream'
+import { flushBranchWatch } from './branchWatch'
 import { toast, withStop } from './ui'
+
+/** Record a branch in `state.branches` and keep `state.mainSideBranches` in
+ *  sync without disturbing it for sub-agents. */
+export function recordBranch(b: Branch): void {
+  state.branches[b.id] = b
+  if (
+    b.kind.type === 'side' &&
+    b.kind.parent_branch === state.mainBranch &&
+    !state.mainSideBranches.includes(b.id)
+  ) {
+    state.mainSideBranches.push(b.id)
+  }
+}
 
 /** Replace nodes/branches with an authoritative `session.tree`. */
 export function replaceTree(tree: SessionTreeResult): void {
   state.session = tree.session
   state.nodes = {}
+  state.subNodes = {}
   state.branches = {}
+  state.mainSideBranches = []
   state.agentNodes = {}
   state.variantEnds = { ...tree.variant_ends }
   state.lineEnd = tree.end ?? null
@@ -37,7 +53,13 @@ export function replaceTree(tree: SessionTreeResult): void {
   state.agentUsage = tree.agent_usage ?? {}
   for (const n of tree.nodes) state.nodes[n.id] = n
   markSeam(tree)
-  for (const b of tree.branches) state.branches[b.id] = b
+  const main = tree.session.main_branch
+  for (const b of tree.branches) {
+    state.branches[b.id] = b
+    if (b.kind.type === 'side' && b.kind.parent_branch === main) {
+      state.mainSideBranches.push(b.id)
+    }
+  }
   syncLive(tree)
   // The pushes that wrote or took back a queued message may have been missed
   // (another session or machine shown, a dropped link): the tree says.
@@ -245,21 +267,71 @@ async function jumpLine(at: { start: true } | { turn: number }, turn: number | n
   }
 }
 
-/** Fetch the nodes of sub-agent branch `id` the tree left out, once per
- *  tree. A replaced tree drops them, so callers re-ask from a watcher. */
+/** Fetch the nodes of sub-agent (or side) branch `id` the tree left out,
+ *  once per tree (and again after it is closed and re-opened, since unwatched
+ *  branches skip pushes). A replaced tree drops them, so callers re-ask from
+ *  a watcher. */
 export async function ensureAgentNodes(id: BranchId): Promise<void> {
-  if (state.branches[id]?.kind.type !== 'agent' || state.agentNodes[id]) return
+  const kind = state.branches[id]?.kind.type
+  if ((kind !== 'agent' && kind !== 'side') || state.agentNodes[id]) return
   const session = state.sessionId
   state.agentNodes[id] = 'loading'
   try {
-    const res = await rumu.request<{ nodes: Node[] }>('branch.nodes', { branch: id })
+    // Ensure a queued `branch.watch` reaches the server before `branch.nodes`
+    // so pushes arriving during the fetch are not dropped.
+    await flushBranchWatch()
+    if (state.sessionId !== session || state.agentNodes[id] !== 'loading') return
+    const res = await rumu.request<{
+      nodes: Node[]
+      head?: NodeId | null
+      heads?: Record<BranchId, NodeId>
+      live?: import('../types').LiveTurn | null
+    }>('branch.nodes', { branch: id })
     // A tree replaced meanwhile asks again.
     if (state.sessionId !== session || state.agentNodes[id] !== 'loading') return
-    for (const n of res.nodes) state.nodes[n.id] ??= n
+    const target = kind === 'agent' || isSubBranch(id) ? state.subNodes : state.nodes
+    for (const n of res.nodes) target[n.id] ??= n
+    // When `ensureAgentNodes` runs after `branch.watch`, pushes for newer
+    // nodes may already have advanced `b.head` ahead of the snapshot's head.
+    // Only move `b.head` when it is not already a descendant of `head`.
+    const setHead = (bid: BranchId, head: NodeId | null | undefined): void => {
+      const b = state.branches[bid]
+      if (!b || !head || b.head === head) return
+      let cur: NodeId | null | undefined = b.head
+      for (let guard = 0; cur && guard++ < 64;) {
+        if (cur === head) return
+        cur = state.subNodes[cur]?.parent ?? state.nodes[cur]?.parent
+      }
+      b.head = head
+    }
+    if (res.heads) {
+      for (const [bid, head] of Object.entries(res.heads)) setHead(bid, head)
+    } else if (res.head) {
+      setHead(id, res.head)
+    }
+    if (res.live !== undefined) applyLiveSnapshot(id, res.live)
     state.agentNodes[id] = 'loaded'
   } catch (err) {
     if (state.agentNodes[id] === 'loading') delete state.agentNodes[id]
     toast('error', t('errors.loadingBranch'), (err as Error).message)
+  }
+}
+
+/** Refresh session and sub-agent usage totals from the server (needed for
+ *  stats and branch graph views since unwatched sub-agents don't push every
+ *  assistant node). */
+export async function refreshUsage(session = state.sessionId): Promise<void> {
+  if (!session) return
+  try {
+    const res = await rumu.request<{
+      usage: import('../types').SessionUsage
+      agent_usage: Record<BranchId, import('../types').SessionUsage>
+    }>('session.usage', { session })
+    if (state.sessionId !== session) return
+    state.usage = res.usage
+    state.agentUsage = res.agent_usage
+  } catch {
+    // Older server without `session.usage` keeps whatever totals it has.
   }
 }
 

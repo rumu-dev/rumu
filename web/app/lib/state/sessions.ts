@@ -36,6 +36,7 @@ import { fetchTree, findAgentChild, goToEnd, loadPath, moveHead, replaceTree } f
 import { peekPlace, takePlace } from './scrollPlace'
 import { forgetFold, noteOpened } from './fold'
 import { openAgentView } from './branchView'
+import { watchBranchesNow } from './branchWatch'
 import { focusTarget, requestComposerFocus, toast, withStop } from './ui'
 import {
   chooseLandingAssistant,
@@ -174,9 +175,12 @@ export async function openSession(
     }
   }
   watchSession(id)
+  const mainId = state.sessions.find((s) => s.id === id)?.main_branch
+  watchBranchesNow(mainId ? [mainId] : [], false)
   try {
     const tree = await fetchTree(id, peekPlace(id)?.node)
     if (seq !== openSeq) return false
+    if (tree.session.main_branch !== mainId) watchBranchesNow([tree.session.main_branch], false)
     if (state.sessionId !== tree.session.id) {
       takePlace(tree.session.id)
       if (state.sessionId) leaveTab(state.sessionId)
@@ -349,9 +353,12 @@ export function closeSession(): void {
   state.viewAgent = null
   state.sessionId = null
   watchSession(null)
+  watchBranchesNow([], false)
   state.session = null
   state.nodes = {}
+  state.subNodes = {}
   state.branches = {}
+  state.mainSideBranches = []
   state.agentNodes = {}
   state.variantEnds = {}
   state.lineEnd = null

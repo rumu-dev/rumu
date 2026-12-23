@@ -6,7 +6,7 @@
 // floats over the conversation (not over the chat's other views).
 import { ref } from 'vue'
 import { t } from '../../i18n'
-import { moveToBackground, state, useBranchView } from '../../lib/store'
+import { moveToBackground, state, useBranchView, useBranchWatch } from '../../lib/store'
 import Composer from './Composer.vue'
 import ConversationView from './ConversationView.vue'
 import SelectionBar from './SelectionBar.vue'
@@ -16,6 +16,9 @@ import PluginStatus from '../plugins/PluginStatus.vue'
 import Icon from '../ui/Icon.vue'
 
 const view = useBranchView()
+// Subscribe to content pushes (deltas, tool progress, appended nodes) for the
+// branch this conversation renders — main line, open AgentPanel, or open SidePop.
+useBranchWatch(() => (view.branch.value ? [view.branch.value] : []))
 const queued = view.queued
 
 const rootEl = ref<HTMLElement | null>(null)

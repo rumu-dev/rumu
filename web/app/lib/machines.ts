@@ -142,7 +142,10 @@ async function sync(name: MachineName): Promise<void> {
   try {
     // Only the pushes about no session in particular, unless it is shown:
     // then the store says which session it watches.
-    if (name !== rumu.target) await rumu.request('session.watch', { session: null }, name)
+    if (name !== rumu.target) {
+      await rumu.request('session.watch', { session: null }, name)
+      await rumu.request('branch.watch', { ids: [] }, name).catch(() => {})
+    }
     const pong = await rumu.request<{ protocol?: number }>('ping', {}, name)
     m.connected = true
     m.protocol = pong.protocol ?? 0
@@ -268,6 +271,7 @@ export function switchMachine(name: MachineName): Promise<void> {
   state.decisions = []
   // The machine left sends only its list's pushes again.
   rumu.request('session.watch', { session: null }, left).catch(() => {})
+  rumu.request('branch.watch', { ids: [] }, left).catch(() => {})
   rumu.request('task.watch', { ids: [] }, left).catch(() => {})
   rumu.setTarget(name)
   // The link to it may have died unnoticed while it was not shown.

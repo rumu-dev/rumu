@@ -154,8 +154,19 @@ const initial = {
    *  address); the session stays loaded beneath it. */
   page: null as PageRoute | null,
   session: null as SessionInfo | null,
+  /** Main line nodes (plus its variants and side questions). Kept apart from
+   *  sub-agents' own nodes (`subNodes`) so loading or streaming sub-agents
+   *  never triggers full-tree main-line recomputations (`siblingIndex`,
+   *  `loneNote`, `offLine`). */
   nodes: {} as Record<NodeId, Node>,
+  /** Sub-agent branches' own nodes (and side questions off them), fetched on
+   *  demand via `branch.nodes` and appended while watched. */
+  subNodes: {} as Record<NodeId, Node>,
   branches: {} as Record<BranchId, Branch>,
+  /** Side-question branch ids hanging directly off `mainBranch`, kept apart
+   *  so `offLine` (and main-line `siblingIndex` / `loneNote`) does not iterate
+   *  `state.branches` or re-run when sub-agents are added or updated. */
+  mainSideBranches: [] as BranchId[],
   /** Sub-agent branches whose nodes were fetched (`branch.nodes`):
    *  `session.tree` leaves them out until one is opened. */
   agentNodes: {} as Record<BranchId, 'loading' | 'loaded'>,

@@ -1,6 +1,6 @@
 //! WebSocket protocol, blob routes and static serving.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -574,6 +574,11 @@ struct Feed {
     /// `session.watch`: the session this client shows (`Some(None)`: none).
     /// Until it is called, the client gets every push.
     session: Option<Option<SessionId>>,
+    /// `branch.watch`: the branches whose content pushes (`llm.delta`,
+    /// `tool.progress`, `node.appended`, head-only `branch.updated`,
+    /// `turn.retrying`, `compact.*`, `prompt.queued`) this client takes.
+    /// Until it is called, every branch's.
+    branches: Option<HashSet<String>>,
     /// `task.watch`: the tasks whose output appends this client takes, each
     /// with where the buffer it was handed ended. Until it is called, every
     /// task's.
@@ -587,8 +592,8 @@ struct Feed {
 
 impl Feed {
     /// Answer a request the connection itself handles (`session.watch`,
-    /// `task.watch`): in order, so the pushes after the reply see the new
-    /// filter.
+    /// `branch.watch`, `task.watch`): in order, so the pushes after the
+    /// reply see the new filter.
     fn control(&mut self, kernel: &Kernel, raw: &str) -> Option<Value> {
         #[derive(Deserialize)]
         struct Req {
@@ -611,6 +616,25 @@ impl Feed {
             "session.watch" => {
                 self.session = Some(req.params.session);
                 Value::Null
+            }
+            // `{ ids }`: take content pushes of these branches only. Each
+            // newly watched branch that has a running turn comes with its
+            // current streamed snapshot (`live`), so the client joins
+            // mid-stream without a gap.
+            "branch.watch" => {
+                let old = self.branches.take().unwrap_or_default();
+                let mut branches = HashSet::with_capacity(req.params.ids.len());
+                let mut live = serde_json::Map::new();
+                for id in req.params.ids {
+                    if !old.contains(&id)
+                        && let Some(streamed) = kernel.live_turn(&BranchId::from(id.as_str()))
+                    {
+                        live.insert(id.clone(), json!(streamed));
+                    }
+                    branches.insert(id);
+                }
+                self.branches = Some(branches);
+                json!({ "live": live })
             }
             // `{ ids }`: take output appends of these tasks only. Each one
             // newly watched comes with the tail of its buffered output;
@@ -641,6 +665,12 @@ impl Feed {
     /// else sends the waiting appends first, so they keep their order
     /// around it.
     fn take(&mut self, mut push: Value) -> Vec<Value> {
+        if let Some(branches) = &self.branches
+            && let Some(b) = content_branch(&push)
+            && !branches.contains(b)
+        {
+            return Vec::new();
+        }
         if push["method"] == "task.progress"
             && let Some(tasks) = &self.tasks
             && let Some(params) = push["params"].as_object_mut()
@@ -771,6 +801,24 @@ fn append_key(push: &Value) -> Option<(String, String)> {
         _ => return None,
     };
     Some((method.to_owned(), key))
+}
+
+/// The branch a content push belongs to, if `branch.watch` filters it.
+/// Status/lifecycle pushes (`turn.started`, `turn.done`, `turn.error`,
+/// `task.*`, branch creations/moves/status changes) always pass so the main
+/// view, task drawer and branch graph stay live for every branch in the
+/// session.
+fn content_branch(push: &Value) -> Option<&str> {
+    let p = &push["params"];
+    match push["method"].as_str()? {
+        "llm.delta" | "tool.progress" | "node.appended" | "turn.retrying" | "prompt.queued"
+        | "compact.started" | "compact.progress" | "compact.done" | "compact.failed"
+        | "compact.skipped" => p["branch"].as_str(),
+        "branch.updated" if p.get("appended").and_then(Value::as_bool) == Some(true) => {
+            p["branch"]["id"].as_str()
+        }
+        _ => None,
+    }
 }
 
 /// The session a push is about: the one owning the branch it names. `None`
@@ -1480,7 +1528,15 @@ which you can read, edit and `show`.",
                     let agent_usage = agent_usage(nodes, branches);
                     (info.clone(), line, list, usage, agent_usage)
                 })?;
-            let live = kernel.live_turns(&session.id)?;
+            // Only the main line needs its streamed snapshot upfront; other
+            // branches report their busy state (empty Streamed) and fetch
+            // their own stream when watched (`branch.watch` / `branch.nodes`).
+            let mut live = kernel.live_turns(&session.id)?;
+            for (id, streamed) in &mut live {
+                if id != &session.main_branch {
+                    *streamed = rumu_kernel::Streamed::default();
+                }
+            }
             let queued = kernel.queued_prompts(&session.id)?;
             // What `branch.path` gives for the main line, saving the opener a
             // round trip.
@@ -1584,33 +1640,74 @@ which you can read, edit and `show`.",
         }
 
         // The nodes of `branch`'s path that `session.tree` leaves out,
-        // root → head (none for a main line or a side question).
+        // root → head (for a sub-agent: its own nodes and its side questions;
+        // for a side question: its own nodes), along with current heads (which
+        // may have moved while unwatched) and any running turn's streamed
+        // snapshot.
         "branch.nodes" => {
             let branch: BranchId = str_param(p, "branch")?.into();
             let session = kernel.session_of(&branch)?;
-            let own = kernel.with_tree(&session, |_, nodes, branches| {
-                let agents = window::agent_nodes(nodes, branches);
+            let (own, heads) = kernel.with_tree(&session, |_, nodes, branches| {
                 let mut own = Vec::new();
-                let mut cur = branches.get(&branch).and_then(|b| nodes.get(&b.head));
-                while let Some(n) = cur.filter(|n| agents.contains(&n.id)) {
-                    own.push(n.clone());
-                    cur = n.parent.as_ref().and_then(|p| nodes.get(p));
-                }
-                own.reverse();
-                // and the side questions asked off it, whole
-                for b in branches.values() {
-                    if !matches!(&b.kind, BranchKind::Side { parent_branch, .. } if parent_branch == &branch) {
-                        continue;
+                let mut heads = HashMap::new();
+                let Some(b) = branches.get(&branch) else {
+                    return (own, heads);
+                };
+                heads.insert(b.id.clone(), b.head.clone());
+                match &b.kind {
+                    BranchKind::Agent { .. } => {
+                        let agents = window::agent_nodes(nodes, branches);
+                        let mut cur = nodes.get(&b.head);
+                        while let Some(n) = cur.filter(|n| agents.contains(&n.id)) {
+                            own.push(n.clone());
+                            cur = n.parent.as_ref().and_then(|p| nodes.get(p));
+                        }
+                        own.reverse();
+                        // and the side questions asked off it, whole
+                        for s in branches.values() {
+                            if !matches!(&s.kind, BranchKind::Side { parent_branch, .. } if parent_branch == &branch)
+                            {
+                                continue;
+                            }
+                            heads.insert(s.id.clone(), s.head.clone());
+                            let mut cur = nodes.get(&s.head);
+                            while let Some(n) =
+                                cur.filter(|n| Some(&n.id) != s.forked_from.as_ref())
+                            {
+                                own.push(n.clone());
+                                cur = n.parent.as_ref().and_then(|p| nodes.get(p));
+                            }
+                        }
                     }
-                    let mut cur = nodes.get(&b.head);
-                    while let Some(n) = cur.filter(|n| Some(&n.id) != b.forked_from.as_ref()) {
-                        own.push(n.clone());
-                        cur = n.parent.as_ref().and_then(|p| nodes.get(p));
+                    BranchKind::Side { .. } => {
+                        let mut cur = nodes.get(&b.head);
+                        while let Some(n) = cur.filter(|n| Some(&n.id) != b.forked_from.as_ref()) {
+                            own.push(n.clone());
+                            cur = n.parent.as_ref().and_then(|p| nodes.get(p));
+                        }
+                        own.reverse();
                     }
+                    BranchKind::Main => {}
                 }
-                own
+                (own, heads)
             })?;
-            Ok(json!({ "nodes": own.iter().map(window::wire).collect::<Vec<_>>() }))
+            let live = kernel.live_turn(&branch);
+            Ok(json!({
+                "nodes": own.iter().map(window::wire).collect::<Vec<_>>(),
+                "head": heads.get(&branch),
+                "heads": heads,
+                "live": live,
+            }))
+        }
+
+        // Token totals for the session and each sub-agent, for refreshing
+        // the stats / branch views without streaming every sub-agent's nodes.
+        "session.usage" => {
+            let session: SessionId = str_param(p, "session")?.into();
+            let (usage, agent_usage) = kernel.with_tree(&session, |_, nodes, branches| {
+                (session_usage(nodes.values()), agent_usage(nodes, branches))
+            })?;
+            Ok(json!({ "usage": usage, "agent_usage": agent_usage }))
         }
 
         "session.seen" => {
@@ -2383,5 +2480,44 @@ mod tests {
         let args: Vec<_> = out.iter().map(|v| v["params"]["args"].clone()).collect();
         assert_eq!(args, [json!("{\"command\""), json!("{}"), Value::Null]);
         assert_eq!(out[0]["params"]["from"], 1);
+    }
+
+    /// `branch.watch` drops content pushes of unwatched branches without
+    /// flushing gathered deltas of watched ones, while letting status and
+    /// lifecycle pushes through for every branch.
+    #[test]
+    fn feed_filters_unwatched_branch_content() {
+        let mut feed = Feed {
+            branches: Some(HashSet::from(["main".to_owned()])),
+            ..Feed::default()
+        };
+        let delta = |b: &str, s: &str, seq: u64| json!({ "method": "llm.delta", "params": { "branch": b, "text": s, "seq": seq, "at": 0 } });
+        assert!(feed.take(delta("main", "hi", 1)).is_empty());
+        // Unwatched content pushes are dropped silently and must not flush
+        // pending deltas of watched branches.
+        assert!(feed.take(delta("sub", "noise", 1)).is_empty());
+        assert!(
+            feed.take(json!({ "method": "tool.progress", "params": { "branch": "sub", "call_id": "c1", "append": "out" } }))
+                .is_empty()
+        );
+        assert!(
+            feed.take(json!({ "method": "node.appended", "params": { "branch": "sub", "node": { "id": "n1" } } }))
+                .is_empty()
+        );
+        assert!(
+            feed.take(json!({ "method": "branch.updated", "params": { "branch": { "id": "sub" }, "appended": true } }))
+                .is_empty()
+        );
+        // Watched delta is still buffered and merges with the next one.
+        assert!(feed.take(delta("main", "!", 2)).is_empty());
+        // Branch creation (no `appended: true`) and turn status pass through.
+        let created =
+            json!({ "method": "branch.updated", "params": { "branch": { "id": "sub2" } } });
+        let out = feed.take(created.clone());
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0]["params"]["text"], "hi!");
+        assert_eq!(out[1], created);
+        let done = json!({ "method": "turn.done", "params": { "branch": "sub" } });
+        assert_eq!(feed.take(done.clone()), vec![done]);
     }
 }
