@@ -918,8 +918,10 @@ const otherLocale = computed<Locale>(
                   >
                 </span>
               </button>
+              <!-- no vertical padding where these show on hover: they must fit
+                   the header's own height, or the list below jumps -->
               <div
-                class="flex flex-none items-center gap-0.5 py-1.5 pr-1.5 pointer-fine:hidden pointer-fine:group-hover/head:flex pointer-fine:group-focus-within/head:flex"
+                class="flex flex-none items-center gap-0.5 py-1.5 pr-1.5 pointer-fine:hidden pointer-fine:py-0 pointer-fine:group-hover/head:flex pointer-fine:group-focus-within/head:flex"
               >
                 <button
                   v-if="group.kind === 'project' || group.kind === 'assistant'"
