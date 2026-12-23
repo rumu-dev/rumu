@@ -44,7 +44,8 @@
 //! only each session's skeleton: its info, branches and tasks, the blobs its
 //! nodes reference, and whether its main line ended in an error. The nodes
 //! are read from the journal again when something first needs them (outside
-//! the store's lock), and an idle session's nodes are dropped again,
+//! the store's lock), and an idle session's nodes are dropped again once
+//! nothing used them for [`KEEP_IDLE`] ([`Store::drop_idle`]), or earlier,
 //! least recently used first, while the journals of the sessions in memory
 //! exceed the store's budget ([`DEFAULT_BUDGET`]). A session that is doing
 //! something ([`SessionStatus`] other than idle or failed) keeps its nodes.
@@ -74,6 +75,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use rumu_core::{
     Artifact, Branch, BranchId, BranchKind, BranchStatus, IoError, McpApp, Node, NodeBody, NodeId,
@@ -96,8 +98,12 @@ pub struct Store {
     state: Mutex<StoreState>,
 }
 
-/// The default [`Store::with_budget`]: about 100 MB of nodes in memory.
-pub const DEFAULT_BUDGET: u64 = 64 << 20;
+/// The default [`Store::with_budget`]. Reading nodes back is quick (10 MB of
+/// journal takes 30 ms): this only has to hold what one look at a few sessions
+/// asks for again and again.
+pub const DEFAULT_BUDGET: u64 = 16 << 20;
+/// How long an idle session's nodes stay in memory unused.
+pub const KEEP_IDLE: Duration = Duration::from_secs(120);
 
 /// Reads a present field as its inner `Option`: an absent field (handled by
 /// `#[serde(default)]`) means "unchanged", an explicit `null` means "clear
@@ -171,8 +177,6 @@ struct StoreState {
     branch_owner: HashMap<BranchId, SessionId>,
     /// Journal bytes of the sessions whose nodes are in memory.
     loaded_bytes: u64,
-    /// Ticks on every use of a session's nodes: the eviction order.
-    clock: u64,
     /// When the user last looked at each session (`seen.json`).
     seen: BTreeMap<SessionId, Timestamp>,
     /// What each session not idle is doing (`SessionInfo::status`); set by
@@ -201,8 +205,8 @@ struct SessionState {
     bytes: u64,
     /// Bumped on every node append, so a load that raced one is dropped.
     node_gen: u64,
-    /// [`StoreState::clock`] when the nodes were last used.
-    used: u64,
+    /// When the nodes were last used.
+    used: Instant,
     /// [`Store::line_failed`] of the main line when the nodes were dropped:
     /// the branch, its head then, and the answer.
     failed: Option<(BranchId, NodeId, bool)>,
@@ -333,13 +337,11 @@ impl Store {
         loop {
             let (path, generation) = {
                 let mut st = self.lock();
-                st.clock += 1;
-                let clock = st.clock;
                 match st.sessions.get_mut(session) {
                     None => return Ok(None),
                     Some(Entry::Corrupt(msg)) => return Err(unreadable(session, msg)),
                     Some(Entry::Loaded(s)) if s.nodes.is_some() => {
-                        s.used = clock;
+                        s.used = Instant::now();
                         return Ok(Some(st));
                     }
                     Some(Entry::Loaded(s)) => match self.journal(session) {
@@ -362,6 +364,7 @@ impl Store {
                 Some(Entry::Loaded(s)) if s.node_gen != generation => continue,
                 Some(Entry::Loaded(s)) => {
                     s.nodes = Some(nodes);
+                    s.used = Instant::now();
                     st.loaded_bytes += s.bytes;
                     self.evict(st, Some(session));
                     return Ok(Some(guard));
@@ -373,36 +376,53 @@ impl Store {
     /// Drop the nodes of idle sessions, least recently used first, until
     /// the ones in memory fit the budget. `keep` and busy sessions stay.
     fn evict(&self, st: &mut StoreState, keep: Option<&SessionId>) {
+        while st.loaded_bytes > self.budget && self.drop_oldest(st, keep, None) {}
+    }
+
+    /// Drop the nodes of idle sessions that nothing used for `unused`.
+    pub fn drop_idle(&self, unused: Duration) {
+        let mut st = self.lock();
+        while self.drop_oldest(&mut st, None, Some(unused)) {}
+    }
+
+    /// Drop the nodes of the least recently used idle session but `keep`, if
+    /// nothing used them for `unused`. False when there is none.
+    fn drop_oldest(
+        &self,
+        st: &mut StoreState,
+        keep: Option<&SessionId>,
+        unused: Option<Duration>,
+    ) -> bool {
+        // Without files there is nothing to read them back from.
         if self.root.is_none() {
-            return;
+            return false;
         }
-        while st.loaded_bytes > self.budget {
-            let StoreState {
-                sessions, status, ..
-            } = &*st;
-            let busy = |id: &SessionId| {
-                !matches!(
-                    status.get(id).copied().unwrap_or_default(),
-                    SessionStatus::Idle | SessionStatus::Failed
-                )
-            };
-            let victim = sessions
-                .iter()
-                .filter_map(|(id, e)| match e {
-                    Entry::Loaded(s) if s.nodes.is_some() && Some(id) != keep && !busy(id) => {
-                        Some((s.used, id))
-                    }
-                    _ => None,
-                })
-                .min_by_key(|(used, _)| *used)
-                .map(|(_, id)| id.clone());
-            let Some(id) = victim else {
-                break;
-            };
-            if let Some(Entry::Loaded(s)) = st.sessions.get_mut(&id) {
+        let StoreState {
+            sessions,
+            status,
+            loaded_bytes,
+            ..
+        } = st;
+        let busy = |id: &SessionId| {
+            !matches!(
+                status.get(id).copied().unwrap_or_default(),
+                SessionStatus::Idle | SessionStatus::Failed
+            )
+        };
+        let oldest = sessions
+            .iter_mut()
+            .filter_map(|(id, e)| match e {
+                Entry::Loaded(s) if s.nodes.is_some() && Some(id) != keep && !busy(id) => Some(s),
+                _ => None,
+            })
+            .min_by_key(|s| s.used);
+        match oldest {
+            Some(s) if unused.is_none_or(|d| s.used.elapsed() >= d) => {
                 s.unload();
-                st.loaded_bytes -= s.bytes;
+                *loaded_bytes -= s.bytes;
+                true
             }
+            _ => false,
         }
     }
 
@@ -455,8 +475,6 @@ impl Store {
         let bytes = self.append(&s.id, &Record::Session(info.clone()))?;
         let mut state = SessionState::new(info);
         state.bytes = bytes;
-        st.clock += 1;
-        state.used = st.clock;
         st.loaded_bytes += bytes;
         st.sessions
             .insert(s.id.clone(), Entry::Loaded(Box::new(state)));
@@ -1120,7 +1138,7 @@ impl SessionState {
             nodes: Some(HashMap::new()),
             bytes: 0,
             node_gen: 0,
-            used: 0,
+            used: Instant::now(),
             failed: None,
         }
     }
@@ -1563,6 +1581,18 @@ mod tests {
         // Settling lets it go.
         store.set_status(&b.id, SessionStatus::Idle);
         assert!(!in_memory(&store, &a.id) || !in_memory(&store, &b.id));
+
+        // So does time, unless the session is busy.
+        store.nodes_of_session(&a.id).unwrap();
+        store.drop_idle(Duration::from_secs(60));
+        assert!(in_memory(&store, &a.id));
+        store.set_status(&a.id, SessionStatus::Running);
+        store.drop_idle(Duration::ZERO);
+        assert!(in_memory(&store, &a.id));
+        store.set_status(&a.id, SessionStatus::Idle);
+        store.nodes_of_session(&a.id).unwrap();
+        store.drop_idle(Duration::ZERO);
+        assert!(!in_memory(&store, &a.id));
 
         // Appending to a dropped session reads it first, so memory and the
         // journal agree; the line no longer ends in an error.

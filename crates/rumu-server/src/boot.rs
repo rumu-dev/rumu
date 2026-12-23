@@ -114,6 +114,7 @@ pub async fn boot(home: &Path) -> Result<Booted> {
         Arc::new(move |id| decks.get(id).and_then(|d| d.meta.model))
     });
     settings::spawn_mcp_updates(&settings, &kernel, &mcp);
+    spawn_idle_drop(&store);
     spawn_blob_gc(store, blobs.clone());
     let stale = settings.stale_lists();
     settings::spawn_refresh(&settings, &kernel, settings.catalog_stale(), stale);
@@ -151,6 +152,21 @@ fn spawn_blob_gc(store: Arc<Store>, blobs: Blobs) {
                 Err(e) => tracing::warn!(error = %e, "blob gc failed"),
             }
             tokio::time::sleep(BLOB_GC_INTERVAL).await;
+        }
+    });
+}
+
+/// Let go of the sessions nobody looks at any more, twice in the time one is
+/// kept. Ends with the store.
+fn spawn_idle_drop(store: &Arc<Store>) {
+    let store = Arc::downgrade(store);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(rumu_store::KEEP_IDLE / 2).await;
+            let Some(store) = store.upgrade() else {
+                return;
+            };
+            store.drop_idle(rumu_store::KEEP_IDLE);
         }
     });
 }
