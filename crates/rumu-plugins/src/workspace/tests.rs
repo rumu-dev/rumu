@@ -3438,9 +3438,9 @@ async fn search_sessions_and_cards_by_scope() {
         out.content.text
     );
 
-    // Session scope: BM25-ranked matches across node kinds (user text,
-    // assistant text + tool args); equal scores are newest first by node
-    // time. Tool results (T1) and notes (N1) are not indexed.
+    // Session scope: matches across node kinds (user text, assistant text +
+    // tool args), newest first by node time. Tool results (T1) and notes
+    // (N1) are not indexed.
     let out = plugin
         .call_tool(
             "search",
@@ -3454,9 +3454,9 @@ async fn search_sessions_and_cards_by_scope() {
     assert_eq!(
         hit_addrs(&out.content.text),
         [
-            format!("@rumu:/sessions/{s2}/U2"),
-            format!("@rumu:/sessions/{s1}/U1"),
             format!("@rumu:/sessions/{s1}/A1"),
+            format!("@rumu:/sessions/{s1}/U1"),
+            format!("@rumu:/sessions/{s2}/U2"),
         ],
         "{}",
         out.content.text
@@ -3464,7 +3464,7 @@ async fn search_sessions_and_cards_by_scope() {
     // One header per session with its quoted title; node lines carry kind,
     // time and a quoted snippet.
     assert!(
-        out.content.text.starts_with(&format!(
+        out.content.text.contains(&format!(
             "session @rumu:/sessions/{s2}  \"older chat\"\n  U2  user "
         )),
         "{}",
@@ -3478,8 +3478,8 @@ async fn search_sessions_and_cards_by_scope() {
         out.content.text
     );
 
-    // Terms are ORed: "ssh rotate" puts U1 (both terms) first, and nodes
-    // matching only "ssh" still appear below.
+    // "ssh rotate" puts U1 (both terms) first; nodes matching only "ssh"
+    // still appear below.
     let out = plugin
         .call_tool(
             "search",
@@ -3540,7 +3540,7 @@ async fn search_sessions_and_cards_by_scope() {
         .await
         .unwrap();
     assert!(
-        out.content.text.contains("(+1 more hits)"),
+        out.content.text.contains("(more nodes match"),
         "{}",
         out.content.text
     );
@@ -3579,9 +3579,7 @@ async fn search_sessions_and_cards_by_scope() {
     }
 }
 
-/// A spaceless CJK query still prints snippets (snippet terms come
-/// from the index's segmenter, not `split_whitespace`), and any word of the
-/// text hits. Matching is by word: one char of a word is no hit.
+/// Any stretch of a CJK text finds it, down to one char, with a snippet.
 #[tokio::test]
 async fn search_sessions_snippet_cjk_queries() {
     let host = FakeRuntime::arc();
@@ -3666,13 +3664,13 @@ async fn search_sessions_snippet_cjk_queries() {
         .await
         .unwrap();
     assert!(
-        hit_addrs(&out.content.text).is_empty(),
+        hit_addrs(&out.content.text).contains(&format!("@rumu:/sessions/{sid}/U1")),
         "{}",
         out.content.text
     );
 }
 
-/// Equal text scores equally and ties are broken newest first by node time;
+/// Equal matches are newest first by node time;
 /// lookup-tool args and tool results are not indexed.
 #[tokio::test]
 async fn search_skips_tool_results_and_breaks_ties_by_time() {

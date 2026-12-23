@@ -560,9 +560,16 @@ pub trait History: Send + Sync {
     /// One kernel task plus its full buffered output (already annotated when
     /// the buffer dropped earlier text). `None` when no such task exists.
     fn task(&self, id: &TaskId) -> Result<Option<(TaskInfo, String)>>;
-    /// Full-text search over the nodes of `sessions` (any word of `query`):
-    /// the best `limit` hits, best first, and how many match in all.
-    fn search(&self, query: &str, sessions: &[SessionId], limit: usize) -> Result<HistoryHits>;
+    /// Full-text search over the nodes of `sessions`: the best `limit` hits,
+    /// at most `per_session` of one session. Those with `query` as written
+    /// come first, then those with every word of it, then those with some.
+    fn search(
+        &self,
+        query: &str,
+        sessions: &[SessionId],
+        limit: usize,
+        per_session: usize,
+    ) -> Result<HistoryHits>;
     /// Every node id of `session` the search index knows.
     fn indexed_nodes(&self, session: &SessionId) -> Result<Vec<String>>;
 }
@@ -573,21 +580,20 @@ pub struct HistoryHit {
     pub session: SessionId,
     pub node: String,
     pub at: crate::Timestamp,
-    /// `user`, `assistant`, `tool_result` or `note`.
+    /// `user` or `assistant`.
     pub kind: String,
-    /// The text that matched.
-    pub text: String,
-    pub score: f64,
+    /// The text around the match, on one line.
+    pub snippet: String,
+    /// What of the query matched, lowercased: what to mark in the snippet.
+    pub terms: Vec<String>,
 }
 
 /// What a [`History::search`] found.
 #[derive(Debug, Clone, Default)]
 pub struct HistoryHits {
     pub hits: Vec<HistoryHit>,
-    /// How many nodes match in all.
-    pub total: usize,
-    /// The query's words as written, lowercased: what a snippet points at.
-    pub terms: Vec<String>,
+    /// Other nodes match too.
+    pub more: bool,
 }
 
 /// One out-of-band post to a branch: effects to append, and whether the post

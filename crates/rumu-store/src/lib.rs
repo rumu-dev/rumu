@@ -740,9 +740,15 @@ impl Store {
 
     /// Full-text search over the nodes of `sessions` (see
     /// [`SessionIndex::search`]).
-    pub fn search(&self, query: &str, sessions: &[SessionId], limit: usize) -> Result<Found> {
+    pub fn search(
+        &self,
+        query: &str,
+        sessions: &[SessionId],
+        limit: usize,
+        per_session: usize,
+    ) -> Result<Found> {
         self.index
-            .search(query, sessions, limit)
+            .search(query, sessions, limit, per_session)
             .map_err(index_error)
     }
 
@@ -1427,7 +1433,7 @@ mod tests {
         let index = dir.join("index");
         let open = || Store::open_indexed(&dir, &dir.join("seen.json"), &index).unwrap();
         let hits = |store: &Store, ids: &[SessionId]| {
-            let found = store.search("hello", ids, 10).unwrap();
+            let found = store.search("hello", ids, 10, 10).unwrap();
             found.hits.into_iter().map(|h| h.node).collect::<Vec<_>>()
         };
         let (a, b, hello) = {

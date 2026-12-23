@@ -389,7 +389,8 @@ version."
             },
             ToolSpec {
                 name: "search".into(),
-                description: "Search by text, relevance-ranked (any term matches): the \
+                description: "Search by text, relevance-ranked (any term matches; in conversations \
+the query as written comes first, then all its terms): the \
 mounted decks' cards by default, or the `@rumu` subtree `scope` names — past conversations \
 (`@rumu:/sessions[/<session>]`) or MCP tools (`@rumu:/mcp[/<server>]`). Each hit is marked \
 `card`, `session` or `action`; cards and conversations come as addresses with short snippets \

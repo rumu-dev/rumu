@@ -1,9 +1,11 @@
 //! rumu-search: the full-text index of session history.
 //!
 //! One tantivy document per node: its session, id, time, kind and the text a
-//! search matches (see [`searchable`]). Text is segmented by charabia (only
-//! its Chinese segmenter is built in; other scripts split on word boundaries)
-//! and lowercased.
+//! search matches (see [`searchable`]). Text is indexed in lowercase by short
+//! overlapping pieces (two chars of Chinese, three letters), not by words: the
+//! pieces of a query tell which texts may contain it, wherever a segmenter
+//! would have cut, and the stored text then tells which do (see
+//! [`SessionIndex::search`]).
 //!
 //! The index is derived data. Its commit payload records, per session, the
 //! journal length it covers; a session whose journal differs (a crash before
@@ -14,34 +16,42 @@
 //! after the first), so the store's appends never wait on the index; a
 //! search commits whatever is pending first.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+mod text;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use charabia::Tokenize;
 use rumu_core::{HistoryHit, HistoryHits, Node, NodeBody, SessionId};
 use serde::{Deserialize, Serialize};
-use tantivy::collector::{Count, DocSetCollector, TopDocs};
+use serde_json::Value as Json;
+use tantivy::collector::{DocSetCollector, TopDocs};
+use tantivy::columnar::{Column, StrColumn};
 use tantivy::query::{BooleanQuery, ConstScoreQuery, Occur, Query, TermQuery, TermSetQuery};
 use tantivy::schema::{
     FAST, Field, IndexRecordOption, STORED, STRING, Schema, TextFieldIndexing, TextOptions, Value,
 };
-use tantivy::tokenizer::{Token, TokenStream, Tokenizer};
-use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Term};
+use tantivy::{
+    DocAddress, Index, IndexReader, IndexWriter, ReloadPolicy, Searcher, TantivyDocument, Term,
+};
 use tracing::warn;
+
+use text::{Match, Needle, Piece, Pieces, fold, pieces, snippet};
 
 /// Bumped whenever what is indexed or how it is tokenized changes: an index
 /// of another version is rebuilt.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 /// Commit once writes have paused this long ...
 pub const COMMIT_AFTER: Duration = Duration::from_secs(2);
 /// ... or this long after the first uncommitted one.
 pub const COMMIT_EVERY: Duration = Duration::from_secs(30);
 /// The indexing thread's memory budget (tantivy's minimum is 15 MB).
 const WRITER_BUDGET: usize = 20 << 20;
-const TOKENIZER: &str = "charabia";
+const TOKENIZER: &str = "pieces";
+/// Blocks of stored text (16 KB each) a segment keeps decompressed.
+const STORE_CACHE_BLOCKS: usize = 8;
 
 pub type Error = tantivy::TantivyError;
 pub type Result<T> = std::result::Result<T, Error>;
@@ -71,8 +81,7 @@ pub fn searchable(body: &NodeBody) -> Option<(&'static str, String)> {
                 }
                 text.push('\n');
                 text.push_str(&call.name);
-                text.push(' ');
-                text.push_str(&serde_json::to_string(&call.args).unwrap_or_default());
+                push_values(&call.args, &mut text);
             }
             Some(("assistant", text))
         }
@@ -80,66 +89,21 @@ pub fn searchable(body: &NodeBody) -> Option<(&'static str, String)> {
     }
 }
 
-/// The words of `text` as indexed: charabia's word tokens, lowercased, with
-/// their byte range in `text`.
-fn words(text: &str) -> Vec<(String, usize, usize)> {
-    text.tokenize()
-        .filter(|t| t.is_word())
-        .map(|t| (t.lemma().to_lowercase(), t.byte_start, t.byte_end))
-        .collect()
-}
-
-/// The pieces of `query` a search matches, as written but lowercased: for
-/// pointing at a match in a hit's text.
-pub fn query_terms(query: &str) -> Vec<String> {
-    let mut seen = HashSet::new();
-    words(query)
-        .into_iter()
-        .map(|(_, start, end)| query[start..end].to_lowercase())
-        .filter(|t| seen.insert(t.clone()))
-        .collect()
-}
-
-#[derive(Clone)]
-struct Charabia;
-
-impl Tokenizer for Charabia {
-    type TokenStream<'a> = Tokens;
-
-    fn token_stream<'a>(&'a mut self, text: &'a str) -> Tokens {
-        let tokens = words(text)
-            .into_iter()
-            .enumerate()
-            .map(|(position, (text, offset_from, offset_to))| Token {
-                offset_from,
-                offset_to,
-                position,
-                text,
-                position_length: 1,
-            })
-            .collect();
-        Tokens { tokens, at: None }
-    }
-}
-
-struct Tokens {
-    tokens: Vec<Token>,
-    at: Option<usize>,
-}
-
-impl TokenStream for Tokens {
-    fn advance(&mut self) -> bool {
-        let next = self.at.map_or(0, |i| i + 1);
-        self.at = Some(next);
-        next < self.tokens.len()
-    }
-
-    fn token(&self) -> &Token {
-        &self.tokens[self.at.unwrap_or(0)]
-    }
-
-    fn token_mut(&mut self) -> &mut Token {
-        &mut self.tokens[self.at.unwrap_or(0)]
+/// Add the values in `args`, a line each, as they are: in JSON a line break
+/// is `\n`, whose letter would run into the word after it.
+fn push_values(args: &Json, out: &mut String) {
+    match args {
+        Json::Null => {}
+        Json::String(s) => {
+            out.push('\n');
+            out.push_str(s);
+        }
+        Json::Array(items) => items.iter().for_each(|v| push_values(v, out)),
+        Json::Object(fields) => fields.values().for_each(|v| push_values(v, out)),
+        Json::Bool(_) | Json::Number(_) => {
+            out.push('\n');
+            out.push_str(&args.to_string());
+        }
     }
 }
 
@@ -160,14 +124,14 @@ fn schema() -> (Schema, Fields) {
         .set_indexing_options(
             TextFieldIndexing::default()
                 .set_tokenizer(TOKENIZER)
-                .set_index_option(IndexRecordOption::WithFreqs),
+                .set_index_option(IndexRecordOption::Basic),
         )
         .set_stored();
     let fields = Fields {
         key: b.add_text_field("key", STRING),
-        session: b.add_text_field("session", STRING | STORED),
-        node: b.add_text_field("node", STRING | STORED | FAST),
-        at: b.add_i64_field("at", STORED | FAST),
+        session: b.add_text_field("session", STRING | FAST),
+        node: b.add_text_field("node", STRING | FAST),
+        at: b.add_i64_field("at", FAST),
         kind: b.add_text_field("kind", STORED),
         text: b.add_text_field("text", text),
     };
@@ -184,7 +148,7 @@ struct Payload {
 
 /// One search hit.
 pub type Hit = HistoryHit;
-/// What a search found: the best hits, and how many match in all.
+/// What a search found.
 pub type Found = HistoryHits;
 
 enum Op {
@@ -284,11 +248,12 @@ impl SessionIndex {
     }
 
     fn start(index: Index, fields: Fields, sessions: BTreeMap<String, u64>) -> Result<Self> {
-        index.tokenizers().register(TOKENIZER, Charabia);
+        index.tokenizers().register(TOKENIZER, Pieces);
         let writer = index.writer_with_num_threads(1, WRITER_BUDGET)?;
         let reader = index
             .reader_builder()
             .reload_policy(ReloadPolicy::Manual)
+            .doc_store_cache_num_blocks(STORE_CACHE_BLOCKS)
             .try_into()?;
         let shared = Arc::new(Shared {
             fields,
@@ -359,73 +324,32 @@ impl SessionIndex {
         let _ = rx.recv();
     }
 
-    /// The nodes of `sessions` that match `query` (any word), best first by
-    /// BM25 (tool results count half; ties newest first), at most `limit`.
-    pub fn search(&self, query: &str, sessions: &[SessionId], limit: usize) -> Result<Found> {
+    /// The nodes of `sessions` that match `query`, at most `limit` and at
+    /// most `per_session` of one session: first those with the whole query as
+    /// written, then those with every word of it, both newest first; if that
+    /// leaves room, those with at least a third of its
+    /// [`units`](Needle::units), best first by BM25.
+    pub fn search(
+        &self,
+        query: &str,
+        sessions: &[SessionId],
+        limit: usize,
+        per_session: usize,
+    ) -> Result<Found> {
         self.flush();
-        let f = self.shared.fields;
-        let written = query_terms(query);
-        let terms: BTreeSet<String> = words(query).into_iter().map(|(t, ..)| t).collect();
-        if terms.is_empty() || sessions.is_empty() || limit == 0 {
+        let needle = Needle::new(query);
+        if needle.words.is_empty() || sessions.is_empty() || limit == 0 {
             return Ok(Found::default());
         }
-        let any: Vec<(Occur, Box<dyn Query>)> = terms
-            .iter()
-            .map(|t| {
-                let term = Term::from_field_text(f.text, t);
-                let q: Box<dyn Query> =
-                    Box::new(TermQuery::new(term, IndexRecordOption::WithFreqs));
-                (Occur::Should, q)
-            })
-            .collect();
-        let within = TermSetQuery::new(
-            sessions
-                .iter()
-                .map(|s| Term::from_field_text(f.session, &s.0)),
-        );
-        let query = BooleanQuery::new(vec![
-            (
-                Occur::Must,
-                Box::new(BooleanQuery::new(any)) as Box<dyn Query>,
-            ),
-            (
-                Occur::Must,
-                Box::new(ConstScoreQuery::new(Box::new(within), 0.0)),
-            ),
-        ]);
-        let top =
-            TopDocs::with_limit(limit).tweak_score(move |segment: &tantivy::SegmentReader| {
-                let fast = segment.fast_fields();
-                let at = fast.i64("at").ok();
-                move |doc, score| {
-                    let at = at.as_ref().and_then(|c| c.first(doc)).unwrap_or(0);
-                    (f64::from(score), at)
-                }
-            });
-        let searcher = self.shared.reader.searcher();
-        let (top, total) = searcher.search(&query, &(top, Count))?;
-        let mut hits = Vec::with_capacity(top.len());
-        for ((score, _), address) in top {
-            let doc: TantivyDocument = searcher.doc(address)?;
-            let text = |field| {
-                doc.get_first(field)
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_owned()
-            };
-            hits.push(Hit {
-                session: SessionId(text(f.session)),
-                node: text(f.node),
-                at: doc.get_first(f.at).and_then(|v| v.as_i64()).unwrap_or(0),
-                kind: text(f.kind),
-                text: text(f.text),
-                score,
-            });
+        let search = Search::new(self.shared.fields, self.shared.reader.searcher(), sessions)?;
+        let mut picks = Picks::new(limit, per_session);
+        let matched = search.containing(&needle, &mut picks)?;
+        if !picks.full() {
+            search.sharing(&needle, &matched, &mut picks)?;
         }
         Ok(Found {
-            hits,
-            total,
-            terms: written,
+            hits: picks.hits,
+            more: picks.more,
         })
     }
 
@@ -438,27 +362,292 @@ impl SessionIndex {
             IndexRecordOption::Basic,
         );
         let docs = searcher.search(&query, &DocSetCollector)?;
-        let mut columns = HashMap::new();
-        let mut out = Vec::with_capacity(docs.len());
-        for address in docs {
-            let column = match columns.entry(address.segment_ord) {
-                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => e.insert(
-                    searcher
-                        .segment_reader(address.segment_ord)
-                        .fast_fields()
-                        .str("node")?,
-                ),
+        let columns = Columns::of(&searcher)?;
+        docs.into_iter().map(|doc| columns.node(doc)).collect()
+    }
+}
+
+/// The fast fields of each segment.
+struct Columns(Vec<Segment>);
+
+struct Segment {
+    at: Column<i64>,
+    session: Option<StrColumn>,
+    node: Option<StrColumn>,
+}
+
+impl Columns {
+    fn of(searcher: &Searcher) -> Result<Self> {
+        let segments = searcher.segment_readers().iter().map(|segment| {
+            let fast = segment.fast_fields();
+            Ok(Segment {
+                at: fast.i64("at")?,
+                session: fast.str("session")?,
+                node: fast.str("node")?,
+            })
+        });
+        Ok(Self(segments.collect::<Result<_>>()?))
+    }
+
+    fn at(&self, doc: DocAddress) -> i64 {
+        let column = &self.0[doc.segment_ord as usize].at;
+        column.first(doc.doc_id).unwrap_or(0)
+    }
+
+    fn session(&self, doc: DocAddress) -> Result<SessionId> {
+        text_at(&self.0[doc.segment_ord as usize].session, doc).map(SessionId)
+    }
+
+    fn node(&self, doc: DocAddress) -> Result<String> {
+        text_at(&self.0[doc.segment_ord as usize].node, doc)
+    }
+}
+
+fn text_at(column: &Option<StrColumn>, doc: DocAddress) -> Result<String> {
+    let mut out = String::new();
+    if let Some(column) = column
+        && let Some(ord) = column.term_ords(doc.doc_id).next()
+    {
+        column.ord_to_str(ord, &mut out)?;
+    }
+    Ok(out)
+}
+
+/// The hits a search keeps, best first.
+struct Picks {
+    limit: usize,
+    per_session: usize,
+    hits: Vec<Hit>,
+    of_session: HashMap<SessionId, usize>,
+    /// Something that matches was left out.
+    more: bool,
+}
+
+impl Picks {
+    fn new(limit: usize, per_session: usize) -> Self {
+        Self {
+            limit,
+            per_session,
+            hits: Vec::new(),
+            of_session: HashMap::new(),
+            more: false,
+        }
+    }
+
+    fn full(&self) -> bool {
+        self.hits.len() >= self.limit
+    }
+
+    /// Is there no room for another hit in `session`?
+    fn closed(&self, session: &SessionId) -> bool {
+        self.full() || self.of_session.get(session).copied().unwrap_or(0) >= self.per_session
+    }
+
+    fn push(&mut self, hit: Hit) {
+        if self.closed(&hit.session) {
+            self.more = true;
+            return;
+        }
+        *self.of_session.entry(hit.session.clone()).or_default() += 1;
+        self.hits.push(hit);
+    }
+}
+
+/// One search over one state of the index.
+struct Search {
+    fields: Fields,
+    searcher: Searcher,
+    columns: Columns,
+    /// Matches the nodes of the sessions searched, scoring nothing.
+    within: Box<dyn Query>,
+}
+
+impl Search {
+    fn new(fields: Fields, searcher: Searcher, sessions: &[SessionId]) -> Result<Self> {
+        let within = TermSetQuery::new(
+            sessions
+                .iter()
+                .map(|s| Term::from_field_text(fields.session, &s.0)),
+        );
+        Ok(Self {
+            fields,
+            columns: Columns::of(&searcher)?,
+            searcher,
+            within: Box::new(ConstScoreQuery::new(Box::new(within), 0.0)),
+        })
+    }
+
+    /// Pick the nodes with the whole query, then those with every word.
+    /// Returns every node seen to match, picked or not; all there are, unless
+    /// `picks` filled up.
+    fn containing(&self, needle: &Needle, picks: &mut Picks) -> Result<HashSet<DocAddress>> {
+        let mut query = vec![(Occur::Must, self.within.box_clone())];
+        for word in &needle.words {
+            query.extend(self.having(word)?);
+        }
+        let docs = self
+            .searcher
+            .search(&BooleanQuery::new(query), &DocSetCollector)?;
+        let mut docs: Vec<DocAddress> = docs.into_iter().collect();
+        // Newest first; the address only makes the order of equals stable.
+        docs.sort_by_cached_key(|doc| std::cmp::Reverse((self.columns.at(*doc), *doc)));
+
+        let certain = needle.is_one_piece();
+        let mut words = Picks::new(picks.limit, picks.per_session);
+        let mut matched = HashSet::new();
+        for doc in docs {
+            let session = self.columns.session(doc)?;
+            if picks.closed(&session) {
+                picks.more = true;
+                if picks.full() {
+                    return Ok(matched);
+                }
+                // Its best hits are picked; it has no use for lesser ones.
+                matched.insert(doc);
+                continue;
+            }
+            let read = self.read(doc, session)?;
+            let found = if certain {
+                Some(Match::Phrase)
+            } else {
+                needle.matches(&read.folded)
             };
-            let Some(column) = column else { continue };
-            let mut id = String::new();
-            if let Some(ord) = column.term_ords(address.doc_id).next()
-                && column.ord_to_str(ord, &mut id)?
-            {
-                out.push(id);
+            let Some(found) = found else {
+                continue;
+            };
+            matched.insert(doc);
+            if found == Match::Phrase {
+                picks.push(read.hit(vec![needle.phrase()]));
+            } else if words.closed(&read.session) {
+                words.more = true;
+            } else {
+                words.push(read.hit(needle.words.clone()));
             }
         }
-        Ok(out)
+        picks.more |= words.more;
+        words.hits.into_iter().for_each(|hit| picks.push(hit));
+        Ok(matched)
+    }
+
+    /// Pick nodes that share a part of the query, leaving out `matched`.
+    fn sharing(
+        &self,
+        needle: &Needle,
+        matched: &HashSet<DocAddress>,
+        picks: &mut Picks,
+    ) -> Result<()> {
+        let units = needle.units();
+        // A query that is its only unit was just searched for.
+        if units.is_empty() || (units.len() == 1 && units == needle.words) {
+            return Ok(());
+        }
+        let any = units
+            .iter()
+            .map(|unit| {
+                let unit: Box<dyn Query> = Box::new(BooleanQuery::new(self.having(unit)?));
+                Ok((Occur::Should, unit))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let query = BooleanQuery::new(vec![
+            (Occur::Must, self.within.box_clone()),
+            (Occur::Must, Box::new(BooleanQuery::new(any))),
+        ]);
+        // Some of these are picked already, some have the pieces of a unit
+        // apart, and some are too many of one session.
+        let top = TopDocs::with_limit(picks.limit * 8 + matched.len().min(1000)).order_by_score();
+        for (_, doc) in self.searcher.search(&query, &top)? {
+            if matched.contains(&doc) {
+                continue;
+            }
+            let session = self.columns.session(doc)?;
+            if picks.closed(&session) {
+                picks.more = true;
+                if picks.full() {
+                    break;
+                }
+                continue;
+            }
+            let read = self.read(doc, session)?;
+            let mut terms = units.clone();
+            terms.retain(|u| read.folded.contains(u.as_str()));
+            if !terms.is_empty() && terms.len() * 3 >= units.len() {
+                picks.push(read.hit(terms));
+            }
+        }
+        Ok(())
+    }
+
+    /// Queries that every text with `word` in it matches (few others do).
+    fn having(&self, word: &str) -> Result<Vec<(Occur, Box<dyn Query>)>> {
+        pieces(word)
+            .iter()
+            .map(|piece| {
+                let query: Box<dyn Query> = match piece {
+                    Piece::Whole(p) => Box::new(TermQuery::new(
+                        Term::from_field_text(self.fields.text, p),
+                        IndexRecordOption::Basic,
+                    )),
+                    Piece::Prefix(p) => Box::new(self.starting(p)?),
+                };
+                Ok((Occur::Must, query))
+            })
+            .collect()
+    }
+
+    /// Matches the texts with a piece that starts with `prefix`.
+    fn starting(&self, prefix: &str) -> Result<TermSetQuery> {
+        let field = self.fields.text;
+        let mut found = HashSet::new();
+        for segment in self.searcher.segment_readers() {
+            let index = segment.inverted_index(field)?;
+            let mut terms = index.terms().range().ge(prefix.as_bytes()).into_stream()?;
+            while terms.advance() && terms.key().starts_with(prefix.as_bytes()) {
+                if let Ok(term) = std::str::from_utf8(terms.key()) {
+                    found.insert(Term::from_field_text(field, term));
+                }
+            }
+        }
+        Ok(TermSetQuery::new(found))
+    }
+
+    fn read(&self, doc: DocAddress, session: SessionId) -> Result<Read> {
+        let stored: TantivyDocument = self.searcher.doc(doc)?;
+        let value = |field| {
+            let value = stored.get_first(field).and_then(|v| v.as_str());
+            value.unwrap_or_default().to_owned()
+        };
+        let text = value(self.fields.text);
+        Ok(Read {
+            session,
+            node: self.columns.node(doc)?,
+            at: self.columns.at(doc),
+            kind: value(self.fields.kind),
+            folded: fold(&text),
+            text,
+        })
+    }
+}
+
+/// A node read back from the index.
+struct Read {
+    session: SessionId,
+    node: String,
+    at: i64,
+    kind: String,
+    text: String,
+    folded: String,
+}
+
+impl Read {
+    fn hit(self, terms: Vec<String>) -> Hit {
+        Hit {
+            snippet: snippet(&self.text, &self.folded, &terms),
+            session: self.session,
+            node: self.node,
+            at: self.at,
+            kind: self.kind,
+            terms,
+        }
     }
 }
 

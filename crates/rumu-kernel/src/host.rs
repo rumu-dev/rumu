@@ -31,8 +31,14 @@ impl History for KernelRuntime {
         Ok(self.0.task(id)?)
     }
 
-    fn search(&self, query: &str, sessions: &[SessionId], limit: usize) -> Result<HistoryHits> {
-        Ok(self.0.store.search(query, sessions, limit)?)
+    fn search(
+        &self,
+        query: &str,
+        sessions: &[SessionId],
+        limit: usize,
+        per_session: usize,
+    ) -> Result<HistoryHits> {
+        Ok(self.0.store.search(query, sessions, limit, per_session)?)
     }
 
     fn indexed_nodes(&self, session: &SessionId) -> Result<Vec<String>> {

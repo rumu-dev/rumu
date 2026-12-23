@@ -510,11 +510,10 @@ impl WorkspacePlugin {
         Ok(out)
     }
 
-    /// The session half of `search`: the history index's BM25-ranked nodes
-    /// (see `rumu_search`) over user text, assistant text + tool-call args,
-    /// and tool-result text, not notes. Any query word matches (OR); equal
-    /// scores are newest first, and tool results are downweighted.
-    /// Read-only — no `card.use` markers.
+    /// The session half of `search`: the history index's nodes (see
+    /// `rumu_search`) over user text and assistant text + tool-call args. A
+    /// search of many sessions shows a few nodes of each, so a long one does
+    /// not crowd out the others. Read-only — no `card.use` markers.
     pub(super) async fn session_search(
         &self,
         query: &str,
@@ -531,7 +530,12 @@ impl WorkspacePlugin {
             sessions.retain(|s| s.id.0 == only);
         }
         let ids: Vec<SessionId> = sessions.iter().map(|s| s.id.clone()).collect();
-        let found = cx.history().search(query, &ids, limit)?;
+        let per_session = if only.is_empty() {
+            NODES_PER_SESSION
+        } else {
+            limit
+        };
+        let found = cx.history().search(query, &ids, limit, per_session)?;
         if found.hits.is_empty() {
             return Ok(format!("no conversation nodes match `{query}`").into());
         }
@@ -562,29 +566,27 @@ impl WorkspacePlugin {
             for hit in group {
                 let node = abbreviate(&hit.node, abbr);
                 let mut line = format!("  {node}  {:<11}  {}", hit.kind, iso_local(hit.at));
-                if let Some(s) = rumu_cards::body_snippet(&hit.text, &found.terms) {
-                    match seen.iter().find(|(prev, _)| *prev == s) {
-                        Some((_, first)) => line.push_str(&format!("  (same as {first})")),
-                        None => {
-                            line.push_str("  ");
-                            line.push_str(&quote(&s, usize::MAX));
-                            seen.push((s, node));
-                        }
+                match seen.iter().find(|(prev, _)| *prev == hit.snippet) {
+                    Some((_, first)) => line.push_str(&format!("  (same as {first})")),
+                    None => {
+                        line.push_str("  ");
+                        line.push_str(&quote(&hit.snippet, usize::MAX));
+                        seen.push((hit.snippet.clone(), node));
                     }
                 }
                 out.push(line);
             }
         }
         let mut text = out.join("\n");
-        if found.total > found.hits.len() {
-            text.push_str(&format!(
-                "\n(+{} more hits)",
-                found.total - found.hits.len()
-            ));
+        if found.more {
+            text.push_str("\n(more nodes match: search one session, or raise `limit`)");
         }
         Ok(text.into())
     }
 }
+
+/// The most nodes of one session a search of many shows.
+const NODES_PER_SESSION: usize = 3;
 
 /// Title chars shown in a session-search group header.
 const TITLE_CHARS: usize = 48;

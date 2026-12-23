@@ -35,6 +35,9 @@ interface Hit {
   session: string
   node: string
   snippet: string
+  /** what of the query matched, to mark in the snippet (an older machine
+   *  does not say) */
+  terms?: string[]
 }
 
 /** A session (with a message hit: the node to open at, and the text
@@ -64,7 +67,7 @@ const reached = computed<MachineName[]>(() => [
 const query = ref('')
 const picked = ref(0)
 const input = ref<HTMLInputElement | null>(null)
-const found = ref<{ q: string; hits: Hit[]; terms: string[] } | null>(null)
+const found = ref<{ q: string; hits: Hit[] } | null>(null)
 
 const sessions = computed(() => allSessions(state.sessions).sort((a, b) => b.touched_at - a.touched_at))
 const byId = computed(() => new Map(sessions.value.map((s) => [s.id, s])))
@@ -82,8 +85,11 @@ function assistantName(s: MachineSession): string {
   return namesOf(s.machine).assistants.find((a) => a.id === s.assistant)?.name ?? ''
 }
 
+/** What is typed, in words: a name matches when it has them all. */
+const words = computed(() => query.value.toLowerCase().split(/\s+/).filter(Boolean))
+
 const sections = computed<{ title: string; items: Item[] }[]>(() => {
-  const q = query.value.trim().toLowerCase()
+  const q = query.value.trim()
   const others = (s: MachineSession) => s.id !== state.sessionId
   if (!q) {
     const needing = sessions.value.filter((s) => others(s) && needsYou(s)).slice(0, 5)
@@ -99,7 +105,8 @@ const sections = computed<{ title: string; items: Item[] }[]>(() => {
       { title: t('chat.search.recent'), items: recent.map((s) => session(s)) },
     ].filter((sec) => sec.items.length)
   }
-  const has = (...xs: (string | undefined)[]) => xs.some((x) => x?.toLowerCase().includes(q))
+  const has = (...xs: (string | undefined)[]) =>
+    words.value.every((w) => xs.some((x) => x?.toLowerCase().includes(w)))
   const projects = reached.value
     .flatMap((machine) =>
       namesOf(machine)
@@ -114,13 +121,9 @@ const sections = computed<{ title: string; items: Item[] }[]>(() => {
         .map((a): Item => ({ kind: 'assistant', a, machine })),
     )
     .slice(0, 4)
-  const named = sessions.value
-    .filter((s) =>
-      [s.title, projectOf(s)?.name ?? '', assistantName(s)].some((x) => x.toLowerCase().includes(q)),
-    )
-    .slice(0, 8)
+  const named = sessions.value.filter((s) => has(s.title, projectOf(s)?.name, assistantName(s))).slice(0, 8)
   const shown = new Set(named.map((s) => s.id))
-  const hits = found.value?.q === query.value.trim() ? found.value.hits : []
+  const hits = found.value?.q === q ? found.value.hits : []
   const said = hits.flatMap((hit) => {
     const s = byId.value.get(hit.session)
     return s && !shown.has(s.id) ? [session(s, hit)] : []
@@ -136,8 +139,7 @@ const sections = computed<{ title: string; items: Item[] }[]>(() => {
 const flat = computed(() => sections.value.flatMap((sec) => sec.items))
 
 /** The match in a title or snippet, in pieces to mark. */
-function marked(text: string, words: string[]): { text: string; hit: boolean }[] {
-  const terms = words.map((w) => w.toLowerCase()).filter(Boolean)
+function marked(text: string, terms: string[]): { text: string; hit: boolean }[] {
   if (!terms.length) return [{ text, hit: false }]
   const out: { text: string; hit: boolean }[] = []
   const lower = text.toLowerCase()
@@ -158,11 +160,6 @@ function marked(text: string, words: string[]): { text: string; hit: boolean }[]
   return out
 }
 
-const terms = computed(() => {
-  const q = query.value.trim()
-  return found.value?.q === q ? found.value.terms : q ? [q] : []
-})
-
 let timer: ReturnType<typeof setTimeout> | undefined
 
 watch(query, (q) => {
@@ -175,14 +172,13 @@ watch(query, (q) => {
       // Each machine indexes its own sessions: ask them all, theirs after ours.
       const all = await Promise.allSettled(
         reached.value.map((m) =>
-          rumu.request<{ hits: Hit[]; terms: string[] }>('session.search', { query: text, limit: 12 }, m),
+          rumu.request<{ hits: Hit[] }>('session.search', { query: text, limit: 12 }, m),
         ),
       )
       const ok = all.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []))
       const failed = all.find((r): r is PromiseRejectedResult => r.status === 'rejected')
       if (!ok.length && failed) throw failed.reason
-      const res = { hits: ok.flatMap((r) => r.hits), terms: [...new Set(ok.flatMap((r) => r.terms))] }
-      if (query.value.trim() === text) found.value = { q: text, ...res }
+      if (query.value.trim() === text) found.value = { q: text, hits: ok.flatMap((r) => r.hits) }
     } catch (err) {
       toast('error', t('errors.searchSessions'), (err as Error).message)
     }
@@ -314,7 +310,7 @@ function indexOf(item: Item): number {
             />
             <span class="flex-none truncate">
               <template
-                v-for="(part, k) in marked(item.kind === 'project' ? item.p.name : item.a.name, terms)"
+                v-for="(part, k) in marked(item.kind === 'project' ? item.p.name : item.a.name, words)"
                 :key="k"
               >
                 <mark v-if="part.hit" class="rounded-[3px] bg-brand-soft text-brand-strong">{{
@@ -340,7 +336,7 @@ function indexOf(item: Item): number {
               <SessionDot :session="item.s" />
             </span>
             <span class="min-w-0 flex-1 truncate">
-              <template v-for="(part, k) in marked(item.s.title || t('common.untitled'), terms)" :key="k">
+              <template v-for="(part, k) in marked(item.s.title || t('common.untitled'), words)" :key="k">
                 <mark v-if="part.hit" class="rounded-[3px] bg-brand-soft text-brand-strong">{{
                   part.text
                 }}</mark>
@@ -359,7 +355,7 @@ function indexOf(item: Item): number {
             v-if="item.kind === 'session' && item.hit?.snippet"
             class="truncate pl-4 text-meta text-ink-3"
           >
-            <template v-for="(part, k) in marked(item.hit.snippet, terms)" :key="k">
+            <template v-for="(part, k) in marked(item.hit.snippet, item.hit.terms ?? words)" :key="k">
               <mark v-if="part.hit" class="rounded-[3px] bg-brand-soft text-brand-strong">{{
                 part.text
               }}</mark>

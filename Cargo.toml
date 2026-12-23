@@ -25,9 +25,6 @@ anyhow = "1"
 async-trait = "0.1"
 axum = "0.8"
 base64 = "0.23"
-# Only the Chinese segmenter: the default features embed the Japanese and
-# Korean dictionaries.
-charabia = { version = "0.10", default-features = false, features = ["chinese"] }
 futures-util = "0.3"
 flate2 = "1"
 genai = "0.7.7"
@@ -81,5 +78,4 @@ tantivy-sstable.opt-level = 3
 tantivy-bitpacker.opt-level = 3
 tantivy-stacker.opt-level = 3
 tantivy-common.opt-level = 3
-charabia.opt-level = 3
-jieba-rs.opt-level = 3
+rumu-search.opt-level = 3

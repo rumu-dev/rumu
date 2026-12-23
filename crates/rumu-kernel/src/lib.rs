@@ -555,8 +555,8 @@ impl Kernel {
         Ok(info)
     }
 
-    /// Full-text search over every session's nodes: the best `limit` hits,
-    /// best first (the user's own search; the model's goes through
+    /// Full-text search over every session: the best node of each of the
+    /// `limit` best sessions (the user's own search; the model's goes through
     /// `History::search` with the sessions it may see).
     pub fn search_history(&self, query: &str, limit: usize) -> Result<rumu_core::HistoryHits> {
         let ids: Vec<SessionId> = self
@@ -565,7 +565,7 @@ impl Kernel {
             .into_iter()
             .map(|s| s.id)
             .collect();
-        Ok(self.store.search(query, &ids, limit)?)
+        Ok(self.store.search(query, &ids, limit, 1)?)
     }
 
     /// Does a loop run on `branch`?

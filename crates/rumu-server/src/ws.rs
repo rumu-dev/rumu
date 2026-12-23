@@ -1,6 +1,6 @@
 //! WebSocket protocol, blob routes and static serving.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1625,8 +1625,8 @@ which you can read, edit and `show`.",
         }
 
         "session.search" => {
-            // The best node of each session that matches any word of
-            // `query`, best first, with a snippet around the match.
+            // The best node of each session that matches `query`, best
+            // first, with a snippet around the match.
             let query = str_param(p, "query")?;
             if query.trim().is_empty() {
                 return Err(ServerError::MissingParam("query".into()));
@@ -1636,25 +1636,25 @@ which you can read, edit and `show`.",
                 .and_then(Value::as_u64)
                 .unwrap_or(20)
                 .min(100) as usize;
-            let found = kernel.search_history(query, limit * 5)?;
-            let mut hits: Vec<Value> = Vec::new();
-            let mut seen = HashSet::new();
-            for hit in &found.hits {
-                if hits.len() == limit {
-                    break;
-                }
-                if !seen.insert(hit.session.clone()) {
-                    continue;
-                }
-                hits.push(json!({
-                    "session": hit.session,
-                    "node": hit.node,
-                    "at": hit.at,
-                    "kind": hit.kind,
-                    "snippet": rumu_cards::body_snippet(&hit.text, &found.terms).unwrap_or_default(),
-                }));
-            }
-            Ok(json!({ "hits": hits, "terms": found.terms }))
+            let found = kernel.search_history(query, limit)?;
+            // What to mark, over all hits: for a web that knows no `terms` of
+            // a hit.
+            let terms: BTreeSet<&String> = found.hits.iter().flat_map(|h| &h.terms).collect();
+            let hits: Vec<Value> = found
+                .hits
+                .iter()
+                .map(|hit| {
+                    json!({
+                        "session": hit.session,
+                        "node": hit.node,
+                        "at": hit.at,
+                        "kind": hit.kind,
+                        "snippet": hit.snippet,
+                        "terms": hit.terms,
+                    })
+                })
+                .collect();
+            Ok(json!({ "hits": hits, "terms": terms }))
         }
 
         "session.retitle" => {

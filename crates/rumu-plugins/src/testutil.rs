@@ -387,9 +387,10 @@ impl History for FakeRuntime {
         query: &str,
         sessions: &[SessionId],
         limit: usize,
+        per_session: usize,
     ) -> Result<rumu_core::HistoryHits> {
         self.index()
-            .search(query, sessions, limit)
+            .search(query, sessions, limit, per_session)
             .map_err(|e| Error::msg(e.to_string()))
     }
 
