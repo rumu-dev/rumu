@@ -558,6 +558,12 @@ function layoutTail(): void {
   }
   viewHeight = sc.clientHeight
   const tail = floor - height
+  // A previous turn's shrink animation still running on the spacer overrides
+  // its inline height, so endTop() would measure the old height and stop short
+  // of LIVE_ROOM once the animation finishes.
+  if (isBusy.value || tail > 0 || turnEnded) {
+    for (const a of spacer.getAnimations?.() ?? []) a.cancel()
+  }
   spacer.style.height = `${tail}px`
   laidEnd = sc.scrollHeight
   if (turnEnded && tail < shown && !prefersReduced()) {
@@ -634,6 +640,7 @@ function resetView(): void {
   scrolledHeight = 0
   scrolledTop = 0
   turnEnded = false
+  for (const a of spacerEl.value?.getAnimations?.() ?? []) a.cancel()
   seenPrompt = lastPromptId.value
   void nextTick(() => {
     timelineLive.value = true
