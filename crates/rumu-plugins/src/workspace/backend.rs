@@ -672,14 +672,11 @@ impl Backend for SshBackend {
             .spawn()
             .map_err(|source| BackendError::SpawnWrite { source })?;
         if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(bytes)
-                .await
-                .map_err(|source| IoError::op("writing to the ssh stdin", source))?;
-            stdin
-                .shutdown()
-                .await
-                .map_err(|source| IoError::op("closing the ssh stdin", source))?;
+            // A missing parent directory makes the remote shell exit 44
+            // without reading stdin, which surfaces here as `BrokenPipe`;
+            // the exit status below is what reports the real outcome.
+            let _ = stdin.write_all(bytes).await;
+            let _ = stdin.shutdown().await;
         }
         let out = child
             .wait_with_output()
@@ -855,7 +852,9 @@ mod tests {
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap();
-            child.stdin.take().unwrap().write_all(stdin).unwrap();
+            // The missing-path cases exit 44 without reading stdin, so the
+            // shell can be gone before we write and the pipe closes under us.
+            let _ = child.stdin.take().unwrap().write_all(stdin);
             child.wait_with_output().unwrap()
         };
         for s in [
