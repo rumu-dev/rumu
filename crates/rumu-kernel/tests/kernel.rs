@@ -5498,6 +5498,43 @@ async fn stop_ends_the_reply_and_keeps_its_tasks() {
     kernel.abort_tasks(&branch, true, rumu_kernel::CancelSource::User);
 }
 
+/// `wait_stopped` waits until a cancelled turn releases its loop guard so an
+/// immediate `move_head` (recalling an unreplied prompt) never races
+/// `TurnBusy`.
+#[tokio::test]
+async fn wait_stopped_allows_immediate_move_head() {
+    let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
+    let llm = Arc::new(GatedLlm {
+        started: started_tx,
+        release: tokio::sync::Semaphore::new(0),
+        inner: ScriptedLlm::strict(vec![LlmResponse::text("never sent")]),
+    });
+    let kernel = Kernel::new(
+        Arc::new(Store::in_memory()),
+        llm,
+        vec![],
+        Workspaces::default(),
+    )
+    .unwrap();
+    let (_, branch) = kernel.create_session("default".into()).await.unwrap();
+    let root = kernel
+        .branch_path(&branch.id)
+        .unwrap()
+        .0
+        .last()
+        .unwrap()
+        .id
+        .clone();
+
+    kernel.prompt(&branch.id, "typo prompt").await.unwrap();
+    started_rx.recv().await.unwrap();
+
+    kernel.stop(&branch.id).unwrap();
+    kernel.wait_stopped(&branch.id).await;
+    let moved = kernel.move_head(&branch.id, &root, false).await.unwrap();
+    assert_eq!(moved.head, root);
+}
+
 // ---------- restart ----------
 
 /// A task still running when its kernel stopped comes back as `lost` in the

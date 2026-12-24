@@ -67,17 +67,22 @@ export function leaveItem(): void {
   if (!layout.itemDirty || window.confirm(t('common.discardPrompt'))) pageUp()
 }
 
-/** Escape closes the sidebar drawer, then the side panel. A card window is a
- *  native <dialog>: its own cancel handler closes it (asking about unsaved
- *  edits first), so leave Escape to it. */
-export function closePanels(): void {
-  if (state.drawers.length) return
-  if (layout.sidebarOpen) layout.sidebarOpen = false
-  else {
-    state.artifact = null
-    state.agentView = null
-    state.taskDetail = null
-    state.panelBack = null
-    plugins.panel = null
+/** Escape closes the sidebar drawer, then the side panel. Returns true when
+ *  something was open to close. A card window is a native <dialog>: its own
+ *  cancel handler closes it (asking about unsaved edits first), so leave
+ *  Escape to it. */
+export function closePanels(): boolean {
+  if (state.drawers.length) return false
+  if (layout.sidebarOpen) {
+    layout.sidebarOpen = false
+    return true
   }
+  const open = !!(state.artifact || state.agentView || state.taskDetail || state.panelBack || plugins.panel)
+  if (!open) return false
+  state.artifact = null
+  state.agentView = null
+  state.taskDetail = null
+  state.panelBack = null
+  plugins.panel = null
+  return true
 }

@@ -64,10 +64,12 @@ import {
   compactBranch,
   editPrompt,
   landingAssistant,
+  lastUserNode,
   sendPrompt,
   state,
   stopTurn,
   takeBackPrompt,
+  unrepliedPrompt,
   useBranchView,
 } from '../../lib/store'
 import type { PromptAttachment } from '../../lib/store'
@@ -195,6 +197,7 @@ function onMenuKey(e: KeyboardEvent): boolean {
     menuAt.value = (menuAt.value + step + items.length) % items.length
   } else if (e.key === 'Escape') {
     menuShut.value = true
+    e.stopPropagation()
   } else if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.altKey)) {
     const c = items[menuAt.value]!
     // Enter on a name typed out in full runs it.
@@ -333,13 +336,14 @@ function onPick(e: Event): void {
 // ---- folding (below `sm` only; the classes carry the breakpoint) ----
 
 const engaged = ref(false)
+const hasDecision = computed(() => !view.sub && state.decisions.some((d) => d.session === state.sessionId))
 const idle = computed(
   () =>
     !engaged.value &&
     !!state.sessionId &&
     !editTarget.value &&
     !attachments.value.length &&
-    !state.decisions.some((d) => d.session === state.sessionId),
+    !hasDecision.value,
 )
 
 /** A tap elsewhere in the app folds the sheet; floating panels (pickers,
@@ -599,24 +603,57 @@ defineExpose({ takeBack })
 
 function onKeydown(e: KeyboardEvent): void {
   if (onMenuKey(e)) return
-  if (e.key === 'Escape' && editTarget.value) {
-    e.preventDefault()
-    editTarget.value = null
-    return
+  if (e.key === 'Escape' && !e.isComposing) {
+    if (editTarget.value) {
+      e.preventDefault()
+      e.stopPropagation()
+      editTarget.value = null
+      return
+    }
+    if (isBusy.value && !hasDecision.value) {
+      e.preventDefault()
+      e.stopPropagation()
+      void stop()
+      return
+    }
   }
-  // ↑ at the very start of the writing takes the latest queued prompt back.
+  // ↑ at the very start of the writing takes the latest queued prompt back;
+  // when nothing is queued and the writing is empty, recalls an unreplied
+  // prompt while busy (before the model starts answering) or edits the last
+  // prompt once idle.
   if (
     e.key === 'ArrowUp' &&
     !e.isComposing &&
     !(e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) &&
-    !editTarget.value &&
-    queuedPrompts.value.length
+    !editTarget.value
   ) {
     const el = e.target as HTMLTextAreaElement
-    if (el.selectionStart === 0 && el.selectionEnd === 0) {
+    if (queuedPrompts.value.length && el.selectionStart === 0 && el.selectionEnd === 0) {
       e.preventDefault()
       void takeBack()
       return
+    }
+    if (
+      !view.sub &&
+      !queuedPrompts.value.length &&
+      !draft.value &&
+      !attachments.value.length &&
+      !quotes.value.length
+    ) {
+      const branch = view.branch.value
+      if (isBusy.value && branch) {
+        const d = view.delta.value
+        const pending = state.pendingTurn[branch] === 'prompt'
+        if (pending || (unrepliedPrompt.value && !d?.text && !d?.calls.length)) {
+          e.preventDefault()
+          void stop()
+          return
+        }
+      } else if (!isBusy.value && !state.lineEnd && lastUserNode.value?.parent) {
+        e.preventDefault()
+        editTarget.value = lastUserNode.value
+        return
+      }
     }
   }
   if (e.key !== 'Enter' || e.isComposing) return
@@ -646,11 +683,15 @@ function breakLine(): void {
  *  one thing to touch on either. Touch keyboards pop up on focus, so there it
  *  waits for a tap. The caret goes to the end of whatever draft is already
  *  there, so typing continues the thought. */
-function focusComposer(): void {
-  if (matchMedia('(pointer: coarse)').matches) return
+function focusComposer(moveCaret = false): void {
+  if (matchMedia('(pointer: coarse)').matches) {
+    if (moveCaret && state.sessionId) engaged.value = true
+    return
+  }
   const el = textareaEl.value
-  if (!el || document.activeElement === el) return
-  el.focus()
+  if (!el) return
+  if (document.activeElement !== el) el.focus()
+  else if (!moveCaret) return
   el.setSelectionRange(el.value.length, el.value.length)
 }
 
@@ -661,7 +702,7 @@ function restoreFocus(): void {
   textareaEl.value?.focus()
 }
 
-onMounted(() => void nextTick(focusComposer))
+onMounted(() => void nextTick(() => focusComposer()))
 // Landing → chat mounts a fresh composer, but switching between open sessions
 // keeps this one mounted, so session changes focus it too. The sidebar's home
 // and new-session keys land on the landing page without a session change when
@@ -669,12 +710,12 @@ onMounted(() => void nextTick(focusComposer))
 if (!view.sub) {
   watch(
     () => state.sessionId,
-    () => void nextTick(focusComposer),
+    () => void nextTick(() => focusComposer()),
   )
-  watch(composerFocus, () => void nextTick(focusComposer))
+  watch(composerFocus, () => void nextTick(() => focusComposer(true)))
 }
 // a quote or a link just went into this composer
-watch(view.aside.focus, () => void nextTick(focusComposer))
+watch(view.aside.focus, () => void nextTick(() => focusComposer()))
 view.aside.draft = () => current.value
 
 /** Whom the message goes to: the sub-agent shown, the session's assistant,
@@ -909,7 +950,7 @@ const sendLabel = computed(() =>
             <button
               v-if="isBusy"
               class="composer-stop"
-              :title="t('chat.composer.stop')"
+              :title="t('chat.composer.stopTitle')"
               :aria-label="t('chat.composer.stop')"
               @click="stop"
             >

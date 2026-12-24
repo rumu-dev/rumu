@@ -25,6 +25,7 @@ export {
   hasLater,
   isBusy,
   isUnseen,
+  lastUserNode,
   needsYou,
   pathNodes,
   turnCount,
@@ -34,6 +35,7 @@ export {
   forkPoint,
   siblingAlternatives,
   sortedSessions,
+  unrepliedPrompt,
 } from './state/derived'
 export type { OwedReply, SiblingAlternative } from './state/derived'
 

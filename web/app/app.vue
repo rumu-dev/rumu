@@ -18,7 +18,7 @@ import { t } from './i18n'
 import { closePanels, itemDialog, layout, leaveItem, WIDE } from './lib/layout'
 import { SWAP } from './lib/motion'
 import { closePage, sheetOf, type Page } from './lib/router'
-import { state } from './lib/store'
+import { isBusy, state, stopTurn } from './lib/store'
 
 const PAGES: Record<Page, Component> = {
   decks: LibraryPage,
@@ -43,13 +43,31 @@ const settingsDialog = computed(() => layout.wide && state.page?.page === 'setti
 /** The page on the chat's sheet, if any. */
 const sheetPage = computed(() => (settingsDialog.value ? null : state.page))
 
+function isEditable(el: Element | null): boolean {
+  return (
+    el instanceof HTMLInputElement ||
+    el instanceof HTMLTextAreaElement ||
+    (el as HTMLElement | null)?.isContentEditable === true
+  )
+}
+
 function onKey(e: KeyboardEvent): void {
-  if (e.key !== 'Escape') return
+  if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return
   if (state.drawers.length) return
   if (layout.searchOpen) layout.searchOpen = false
   else if (settingsDialog.value) closePage()
   else if (itemDialog()) leaveItem()
-  else closePanels()
+  else if (closePanels()) return
+  else if (
+    !state.page &&
+    state.view === 'chat' &&
+    isBusy.value &&
+    !state.decisions.some((d) => d.session === state.sessionId) &&
+    !isEditable(document.activeElement)
+  ) {
+    e.preventDefault()
+    void stopTurn()
+  }
 }
 
 onMounted(() => {

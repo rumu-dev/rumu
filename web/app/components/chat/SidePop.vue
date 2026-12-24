@@ -151,7 +151,7 @@ onBeforeUnmount(() => {
       :data-branch="side.branch"
       class="absolute top-2 right-2 left-2 z-20 flex max-h-[min(64%,560px)] origin-top-right flex-col overflow-hidden rounded-card border border-line bg-surface shadow-pop transition-[width] duration-300 ease-soft [interpolate-size:allow-keywords] sm:right-4 sm:left-auto"
       :class="side.folded ? 'sm:w-fit' : 'sm:w-[400px]'"
-      @keydown.esc="closeSide()"
+      @keydown.esc.stop="closeSide()"
     >
       <!-- what folding adds to the title row (the question) and takes from
            it (the way back to the list) slides in and out with it, so the

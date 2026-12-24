@@ -54,6 +54,7 @@
     "steerPlaceholder": "引导 {name}…",
     "placeholder": "发给 {name}…",
     "stop": "停止",
+    "stopTitle": "停止 (Esc)",
     "steer": "引导",
     "send": "发送",
     "attach": "添加附件",

@@ -1,5 +1,6 @@
 // Session lifecycle: listing, opening/closing, creating, prompting.
 
+import { watch } from 'vue'
 import { rumu } from '../api'
 import { plugins } from '../plugins'
 import { t } from '../../i18n'
@@ -29,7 +30,7 @@ import { activeDraft, dropDraft, pruneDrafts, storedAttachment } from './drafts'
 import { allSessions, locate, machines, multiMachine, switchMachine } from '../machines'
 import { typedText } from '../attachments'
 import { currentPick, models } from './models'
-import { isUnseen, sessionStatus } from './derived'
+import { isUnseen, sessionStatus, unrepliedPrompt } from './derived'
 import { addTab, dropTab, keepTab, pruneTabs, tabStates, tabs, trimTabs } from './tabs'
 import { state } from './state'
 import { fetchTree, findAgentChild, goToEnd, loadPath, moveHead, replaceTree } from './tree'
@@ -37,7 +38,7 @@ import { peekPlace, takePlace } from './scrollPlace'
 import { forgetFold, noteOpened } from './fold'
 import { openAgentView } from './branchView'
 import { watchBranchesNow } from './branchWatch'
-import { focusTarget, requestComposerFocus, toast, withStop } from './ui'
+import { editTarget, focusTarget, requestComposerFocus, toast, withStop } from './ui'
 import {
   chooseLandingAssistant,
   chooseLandingProject,
@@ -721,11 +722,61 @@ export async function compactBranch(focus: string, branch = state.mainBranch): P
   }
 }
 
+/** Per-branch guard so repeated Stop / Esc / ↑ presses while a stop is
+ *  unwinding do not double-run `branch.stop` or double-recall. */
+const stopping = new Set<BranchId>()
+
+/** Wait until `state.busy[branch]` clears after a stop (so `node.appended`
+ *  and `turn.done` have landed before a follow-up `branch.move`). */
+function waitNotBusy(branch: BranchId, ms = 4000): Promise<boolean> {
+  if (!state.busy[branch]) return Promise.resolve(true)
+  return new Promise((resolve) => {
+    const stopWatch = watch(
+      () => state.busy[branch],
+      (busy) => {
+        if (!busy) {
+          clearTimeout(timer)
+          stopWatch()
+          resolve(true)
+        }
+      },
+    )
+    const timer = setTimeout(() => {
+      stopWatch()
+      resolve(!state.busy[branch])
+    }, ms)
+  })
+}
+
+/** Put `contents` ahead of what is written in the open session's draft
+ *  (dropping any edit in progress) and focus the composer. */
+function restoreMainDraft(contents: Content[]): void {
+  const into = activeDraft.value
+  if (editTarget.value) editTarget.value = null
+  const attachments = contents.flatMap((c) => c.attachments ?? [])
+  const text = contents
+    .map((c) => typedText(c.text, c.attachments ?? []))
+    .filter((s) => s.trim())
+    .join('\n\n')
+  into.text = [text, into.text].filter((s) => s.trim()).join('\n\n')
+  into.attachments = [...attachments.map((a) => storedAttachment(a)), ...into.attachments]
+  requestComposerFocus()
+}
+
 /** `branch.stop`: stop this branch's reply; background tasks it started keep
- *  running (kill them from the composer's task tab). The steering prompts it
- *  had not written yet come back, oldest first, for the composer. */
-export async function stopTurn(branch = state.mainBranch): Promise<Content[]> {
-  if (!branch) return []
+ *  running (kill them from the composer's task tab). On the main line, any
+ *  queued steering prompts go back into the composer's draft — and when none
+ *  were queued and the turn had not produced an assistant reply yet (and the
+ *  draft is empty, unless `recall` is false), the unanswered prompt itself
+ *  is recalled into the draft. Sub-agents return their queued prompts for
+ *  their own composer. */
+export async function stopTurn(
+  branch = state.mainBranch,
+  opts: { recall?: boolean } = {},
+): Promise<Content[]> {
+  if (!branch || stopping.has(branch)) return []
+  stopping.add(branch)
+  const session = state.sessionId
   try {
     const res = await rumu.request<{ prompts?: { node: NodeId; content: Content }[] }>('branch.stop', {
       branch,
@@ -737,10 +788,27 @@ export async function stopTurn(branch = state.mainBranch): Promise<Content[]> {
       state.queuedPrompts[branch] = queued.filter((q) => !gone.has(q.id))
       if (!state.queuedPrompts[branch].length) delete state.queuedPrompts[branch]
     }
-    return back.map((p) => p.content)
+    const contents = back.map((p) => p.content)
+    if (branch !== state.mainBranch) return contents
+    await waitNotBusy(branch)
+    if (state.sessionId !== session) return []
+    if (contents.length) {
+      restoreMainDraft(contents)
+      return []
+    }
+    if (opts.recall !== false && !editTarget.value) {
+      const draft = activeDraft.value
+      const u = !draft.text.trim() && !draft.attachments.length ? unrepliedPrompt.value : null
+      if (u?.parent && (await moveHead(u.parent, 'edit')) && state.sessionId === session) {
+        putBack(u)
+      }
+    }
+    return []
   } catch (err) {
     toast('error', t('errors.abort'), (err as Error).message)
     return []
+  } finally {
+    stopping.delete(branch)
   }
 }
 
@@ -804,6 +872,9 @@ export async function editPrompt(
     return false
   }
   const choice = composerChoice()
+  if (state.mainBranch && state.busy[state.mainBranch]) {
+    await stopTurn(state.mainBranch, { recall: false })
+  }
   if (!(await moveHead(before, 'edit'))) return false
   return sendPrompt(next, attachments, choice)
 }

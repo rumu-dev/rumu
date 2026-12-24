@@ -21,7 +21,17 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { t } from '../../i18n'
 import type { Node } from '../../lib/types'
-import { forkSession, isBusy, regenerateFrom, useBranchView } from '../../lib/store'
+import {
+  forkSession,
+  isBusy,
+  lastUserNode,
+  regenerateFrom,
+  state,
+  stopTurn,
+  unrepliedPrompt,
+  useBranchView,
+} from '../../lib/store'
+import { activeDraft } from '../../lib/state/drafts'
 import { renderMarkdown } from '../../lib/markdown'
 import { blobUrl, kindOf, renderedContent, typedText } from '../../lib/attachments'
 import { copyText } from '../../lib/util'
@@ -107,6 +117,48 @@ function onFork(): void {
   void forkSession(props.node.id)
 }
 
+/** Edit a message, even while the branch is busy: recalling an unreplied
+ *  prompt straight back into an empty draft, stopping a reply to the latest
+ *  prompt before opening it to edit, or loading an older prompt to edit
+ *  without interrupting the running turn until it is resent. */
+const stoppingEdit = ref(false)
+async function onEdit(): Promise<void> {
+  if (editing.value) {
+    editTarget.value = null
+    return
+  }
+  if (!isBusy.value) {
+    editTarget.value = props.node
+    return
+  }
+  if (stoppingEdit.value) return
+  if (
+    unrepliedPrompt.value?.id === props.node.id &&
+    !activeDraft.value.text.trim() &&
+    !activeDraft.value.attachments.length
+  ) {
+    stoppingEdit.value = true
+    try {
+      await stopTurn()
+    } finally {
+      stoppingEdit.value = false
+    }
+    return
+  }
+  if (lastUserNode.value?.id === props.node.id) {
+    const session = state.sessionId
+    stoppingEdit.value = true
+    try {
+      await stopTurn(state.mainBranch, { recall: false })
+      if (state.sessionId === session) editTarget.value = props.node
+    } finally {
+      stoppingEdit.value = false
+    }
+    return
+  }
+  editTarget.value = props.node
+}
+
 const rewinding = ref(false)
 </script>
 
@@ -177,8 +229,8 @@ const rewinding = ref(false)
         :title="t('chat.user.editTitle')"
         :aria-label="t('chat.user.editTitle')"
         :aria-pressed="editing"
-        :disabled="isBusy && !editing"
-        @click="editTarget = editing ? null : node"
+        :disabled="stoppingEdit"
+        @click="onEdit"
       >
         <Icon name="edit" :size="12" />
       </button>

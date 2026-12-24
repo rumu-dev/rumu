@@ -54,6 +54,7 @@
     "steerPlaceholder": "Steer {name}…",
     "placeholder": "Message {name}…",
     "stop": "Stop",
+    "stopTitle": "Stop (Esc)",
     "steer": "Steer",
     "send": "Send",
     "attach": "Attach files",

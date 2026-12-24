@@ -318,6 +318,25 @@ impl Kernel {
         Ok(back)
     }
 
+    /// Wait until a cancelled loop on `branch` has finished unwinding and
+    /// released its loop guard (so a follow-up `move_head` does not race
+    /// `TurnBusy`). Returns immediately if no cancelled loop is running.
+    pub async fn wait_stopped(&self, branch: &BranchId) {
+        let mut changed = self.task_changed.subscribe();
+        loop {
+            let stopping = {
+                let inner = self.inner.lock().unwrap();
+                inner.running.get(branch).is_some_and(|t| t.is_cancelled())
+            };
+            if !stopping {
+                return;
+            }
+            if changed.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
     /// Cancel the loop on `branch` and the wake it was owed.
     fn halt_locked(inner: &mut crate::Inner, branch: &BranchId) {
         if let Some(t) = inner.running.get(branch) {

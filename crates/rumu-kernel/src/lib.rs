@@ -828,6 +828,7 @@ impl Kernel {
                 }
             }
         }
+        self.signal_tasks();
         self.store.delete_session(session)?;
         let scratch = self.workspaces.scratch(session).root;
         match std::fs::remove_dir_all(scratch.as_str()) {

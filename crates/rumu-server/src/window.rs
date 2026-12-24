@@ -192,10 +192,10 @@ pub fn window<'a>(
     };
     for &at in &path[start..end] {
         for child in kids(&at.id) {
-            w.nodes.push(child);
             let mut stack = vec![child];
             if sides.contains(&child.id) {
                 // a side question: all of it
+                w.nodes.push(child);
                 while let Some(n) = stack.pop() {
                     for k in kids(&n.id) {
                         w.nodes.push(k);
@@ -205,9 +205,14 @@ pub fn window<'a>(
                 continue;
             }
             // a variant: its newest end (side questions off it are not
-            // part of it)
+            // part of it). Skip dead off-path variants that never got an
+            // assistant reply (e.g. a recalled or aborted prompt).
             let mut newest = child;
+            let mut has_reply = false;
             while let Some(n) = stack.pop() {
+                if matches!(n.body, NodeBody::Assistant { .. }) {
+                    has_reply = true;
+                }
                 let mut leaf = true;
                 for k in kids(&n.id).filter(|k| !sides.contains(&k.id)) {
                     leaf = false;
@@ -217,6 +222,10 @@ pub fn window<'a>(
                     newest = n;
                 }
             }
+            if !has_reply {
+                continue;
+            }
+            w.nodes.push(child);
             if newest.id != child.id {
                 w.ends.insert(&child.id, &newest.id);
             }
@@ -321,6 +330,21 @@ mod tests {
         }
     }
 
+    fn assistant(id: &str, parent: &str, at: i64) -> Node {
+        Node {
+            body: NodeBody::Assistant {
+                content: Content::text(id),
+                reasoning: Vec::new(),
+                stats: Default::default(),
+                reasoning_reset: false,
+                tool_calls: Vec::new(),
+                model: String::new(),
+                usage: Default::default(),
+            },
+            ..user(id, Some(parent), at)
+        }
+    }
+
     fn branch(id: &str, head: &str, forked_from: Option<&str>, kind: BranchKind) -> Branch {
         Branch {
             id: id.into(),
@@ -361,7 +385,7 @@ mod tests {
             user("u3", Some("b"), 5),
             note("c", "u3", 6),
             user("v", Some("a"), 7),
-            note("v2", "v", 8),
+            assistant("v2", "v", 8),
             note("q", "a", 9),
             note("g1", "a", 10),
             note("g2", "g1", 11),
@@ -414,6 +438,25 @@ mod tests {
             .collect();
         assert_eq!(ends, [("v".to_owned(), "v2".to_owned())]);
         assert_eq!(all.end, None);
+    }
+
+    /// Off-path variants that never produced an assistant reply (a recalled
+    /// or aborted prompt, even with trailing notes) are omitted.
+    #[test]
+    fn unreplied_variants_are_omitted() {
+        let (mut nodes, branches) = tree();
+        // bare recalled prompt off `a`
+        nodes.insert("d1".into(), user("d1", Some("a"), 13));
+        // recalled prompt with a trailing recall/error note off `a`
+        nodes.insert("d2".into(), user("d2", Some("a"), 14));
+        nodes.insert("d2n".into(), note("d2n", "d2", 15));
+        let all = window(&nodes, &branches, &"c".into(), Span::Tail(None)).unwrap();
+        assert_eq!(
+            ids(&all.nodes),
+            ["r", "u1", "a", "u2", "b", "u3", "c", "v", "q"]
+        );
+        assert!(!all.ends.contains_key(&NodeId::from("d1")));
+        assert!(!all.ends.contains_key(&NodeId::from("d2")));
     }
 
     /// The tail starts at a user message, and brings only what hangs off it.

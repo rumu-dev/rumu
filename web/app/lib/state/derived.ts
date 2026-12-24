@@ -250,25 +250,64 @@ const offLine = computed<Set<NodeId>>(() => {
   return off
 })
 
-/** The main-line notes with exactly one child: a message under one forks
- *  higher up ([`forkPoint`]). */
-const loneNote = computed<Set<NodeId>>(() => {
-  const counts = new Map<NodeId, number>()
-  for (const n of Object.values(state.nodes)) {
-    if (n.parent) counts.set(n.parent, (counts.get(n.parent) ?? 0) + 1)
-  }
+/** Nodes in `state.nodes` with a main-line assistant node in their loaded
+ *  subtree (themselves included): used to hide unreplied off-path variants
+ *  (recalled or aborted prompts) from the 1/2 switcher and to tell a fresh
+ *  unreplied prompt apart from a stopped regeneration. */
+const repliedNodes = computed<Set<NodeId>>(() => {
   const out = new Set<NodeId>()
   for (const n of Object.values(state.nodes)) {
-    if (n.body.type === 'note' && counts.get(n.id) === 1 && !offLine.value.has(n.id)) out.add(n.id)
+    if (n.body.type !== 'assistant' || offLine.value.has(n.id)) continue
+    let cur: Node | undefined = n
+    let guard = 0
+    while (cur && !out.has(cur.id) && !offLine.value.has(cur.id) && guard++ < WALK_LIMIT) {
+      out.add(cur.id)
+      cur = cur.parent ? state.nodes[cur.parent] : undefined
+    }
   }
   return out
 })
 
-/** parentId → its sibling alternatives: the children of each main-line node
- * that has several, each with the newest leaf below it, built in one pass
- * (each leaf walks up only until an ancestor already has a newer one) so the
- * per-message switcher is a lookup. */
-const siblingIndex = computed<Map<NodeId, SiblingAlternative[]>>(() => {
+/** Whether `id`'s main-line subtree produced an assistant reply — either
+ *  loaded in `state.nodes` or summarized by the server in `variantEnds`
+ *  (the server omits unreplied off-path variants from `variantEnds`). */
+function hasReply(id: NodeId): boolean {
+  return repliedNodes.value.has(id) || id in state.variantEnds
+}
+
+/** The latest user message on the loaded main line, if any. */
+export const lastUserNode = computed<Node | null>(() => {
+  const path = pathNodes.value
+  for (let i = path.length - 1; i >= 0; i--) {
+    if (path[i]!.body.type === 'user') return path[i]!
+  }
+  return null
+})
+
+/** The latest user message on the live main line when the model has not
+ *  written an assistant reply for it yet and it has no earlier reply variant
+ *  (not a regeneration of an already-answered prompt). */
+export const unrepliedPrompt = computed<Node | null>(() => {
+  if (!state.mainBranch || state.lineEnd) return null
+  const path = pathNodes.value
+  for (let i = path.length - 1; i >= 0; i--) {
+    const n = path[i]!
+    if (n.body.type === 'note') continue
+    if (n.body.type !== 'user' || !n.parent) return null
+    if (repliedNodes.value.has(n.id)) return null
+    for (const id of Object.keys(state.variantEnds)) {
+      if (state.nodes[id]?.parent === n.id) return null
+    }
+    return n
+  }
+  return null
+})
+
+/** Main-line variant index and `loneNote` set, built together in one pass:
+ *  non-current off-path subtrees that never got an assistant reply are
+ *  omitted from both so recalled/aborted prompts leave no dead 1/2 switcher
+ *  and do not block `forkPoint`. */
+const variantLayout = computed<{ index: Map<NodeId, SiblingAlternative[]>; lone: Set<NodeId> }>(() => {
   const children = new Map<NodeId, Node[]>()
   for (const n of Object.values(state.nodes)) {
     if (!n.parent || offLine.value.has(n.id)) continue
@@ -307,20 +346,26 @@ const siblingIndex = computed<Map<NodeId, SiblingAlternative[]>>(() => {
   }
   const head = currentBranch.value?.head ?? null
   const index = new Map<NodeId, SiblingAlternative[]>()
+  const lone = new Set<NodeId>()
   for (const [parentId, kids] of children) {
-    // Head stopped right on a node that already has children (e.g. a
+    const shown = shownChildOf.get(parentId) ?? null
+    const visible = kids.filter((n) => n.id === shown || hasReply(n.id))
+    const parent = state.nodes[parentId]
+    if (parent?.body.type === 'note' && visible.length === 1 && !offLine.value.has(parentId)) {
+      lone.add(parentId)
+    }
+    // Head stopped right on a node that already has replied children (e.g. a
     // regenerated reply cancelled before appending anything): treat the empty
     // continuation at head as the current alternative beside them.
     const atHead = parentId === head
-    if (kids.length < 2 && !atHead) continue
-    const shown = shownChildOf.get(parentId) ?? null
-    const list: SiblingAlternative[] = kids
+    if (visible.length + (atHead ? 1 : 0) < 2) continue
+    const list: SiblingAlternative[] = visible
       .sort((a, b) => a.at - b.at || a.id.localeCompare(b.id))
       .map((n) => ({ node: endOf(n.id), current: n.id === shown }))
     if (atHead) list.push({ node: parentId, current: true })
     index.set(parentId, list)
   }
-  return index
+  return { index, lone }
 })
 
 /**
@@ -334,19 +379,19 @@ export function forkPoint(parentId: NodeId | null): NodeId | null {
   let guard = 0
   while (cur && guard++ < WALK_LIMIT) {
     const n: Node | undefined = state.nodes[cur]
-    if (!n?.parent || n.body.type !== 'note' || !loneNote.value.has(cur)) break
+    if (!n?.parent || n.body.type !== 'note' || !variantLayout.value.lone.has(cur)) break
     cur = n.parent
   }
   return cur
 }
 
 /**
- * The alternatives at a message: one per child subtree of its
- * [`forkPoint`](parentId) on the main line. What sub-agents (a
+ * The alternatives at a message: one per replied (or current) child subtree
+ * of its [`forkPoint`](parentId) on the main line. What sub-agents (a
  * `mode: "fork"` child at an assistant node) and side questions added is
  * not one.
  */
 export function siblingAlternatives(parentId: NodeId | null): SiblingAlternative[] {
   const fork = forkPoint(parentId)
-  return (fork && siblingIndex.value.get(fork)) || []
+  return (fork && variantLayout.value.index.get(fork)) || []
 }

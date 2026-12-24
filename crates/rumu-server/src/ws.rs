@@ -1801,8 +1801,10 @@ which you can read, edit and `show`.",
         // Stop this branch's reply and nothing else: background tasks it
         // started keep running (the web's stop button), and the user's
         // steering prompts not written yet come back for the composer, as
-        // `prompt.cancel` gives them. `abort` is the blunter one — it cancels
-        // the tasks too.
+        // `prompt.cancel` gives them. Waits briefly for the cancelled loop to
+        // release its guard so a follow-up `branch.move` (recall / edit) does
+        // not race `TurnBusy`. `abort` is the blunter one — it cancels the
+        // tasks too.
         "branch.stop" => {
             let branch: BranchId = str_param(p, "branch")?.into();
             let prompts: Vec<Value> = kernel
@@ -1810,6 +1812,8 @@ which you can read, edit and `show`.",
                 .into_iter()
                 .map(|(node, content)| json!({ "node": node, "content": content }))
                 .collect();
+            let _ =
+                tokio::time::timeout(Duration::from_secs(5), kernel.wait_stopped(&branch)).await;
             Ok(json!({ "prompts": prompts }))
         }
 
