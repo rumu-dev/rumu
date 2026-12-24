@@ -20,7 +20,7 @@ const handoffs = new Map<string, Handoff>()
 // thinking and working are the loops (see poseAt), and they stop when the
 // turn does. `cat` gives it a build and things to wear (lib/catItems); small
 // avatars drop accessories so the silhouette stays crisp.
-import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, shallowRef, useId, watch } from 'vue'
 import { catBuild } from '../../lib/assistantFace'
 import {
   bodyD,
@@ -210,6 +210,25 @@ onBeforeUnmount(() => {
   mq?.removeEventListener('change', sync)
 })
 
+const spinGradId = `cat-spin-${useId()}`
+/** 182° clockwise arc (radius 8.5, centered at origin) with a soft fading tail. */
+const SPINNER_ARC = 'M-8.49 0.30 A8.5 8.5 0 1 1 8.5 0'
+
+const faceOpacity = computed(() => Math.max(0, Math.min(1, 1 - shown.value.spinner * 1.45)))
+const faceTransform = computed(() => {
+  const base = featuresTransform(shown.value)
+  if (shown.value.spinner <= 0.001) return base
+  const scale = (1 - 0.28 * shown.value.spinner).toFixed(3)
+  return `${base} translate(32 36.2) scale(${scale}) translate(-32 -36.2)`
+})
+const spinOpacity = computed(() => Math.max(0, Math.min(1, (shown.value.spinner - 0.18) / 0.82)))
+const spinTransform = computed(
+  () => `translate(32 36.5) scale(${(0.68 + 0.32 * shown.value.spinner).toFixed(3)})`,
+)
+const greyFilter = computed(() =>
+  shown.value.grey > 0.01 ? { filter: `grayscale(${shown.value.grey.toFixed(2)})` } : undefined,
+)
+
 const ROUND = { fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' } as const
 
 const prim = (s: CatPrim) => ({
@@ -225,15 +244,41 @@ const prim = (s: CatPrim) => ({
 
 <template>
   <svg :width="size" :height="size" viewBox="2 2 60 60" aria-hidden="true" class="block overflow-visible">
-    <path v-for="(s, i) in items.back" :key="`b${i}`" v-bind="prim(s)" />
+    <defs v-if="shown.spinner > 0.01">
+      <linearGradient :id="spinGradId" gradientUnits="userSpaceOnUse" x1="8.5" y1="0" x2="-8.5" y2="0">
+        <stop offset="0%" stop-color="var(--cat-eye)" stop-opacity="1" />
+        <stop offset="25%" stop-color="var(--cat-eye)" stop-opacity="0.84" />
+        <stop offset="58%" stop-color="var(--cat-eye)" stop-opacity="0.4" />
+        <stop offset="86%" stop-color="var(--cat-eye)" stop-opacity="0.1" />
+        <stop offset="100%" stop-color="var(--cat-eye)" stop-opacity="0" />
+      </linearGradient>
+    </defs>
+
+    <g v-if="items.back.length" :style="greyFilter">
+      <path v-for="(s, i) in items.back" :key="`b${i}`" v-bind="prim(s)" />
+    </g>
     <path :d="bodyD(shown)" :fill="fill" />
 
-    <g :transform="featuresTransform(shown)">
+    <g v-if="faceOpacity > 0.001" :transform="faceTransform" :opacity="faceOpacity">
       <path v-bind="ROUND" :d="eyesD(shown)" stroke="var(--cat-eye)" :stroke-width="eyeWidth(shown)" />
       <path v-for="(s, i) in items.face" :key="`f${i}`" v-bind="prim(s)" />
     </g>
 
-    <path v-for="(s, i) in items.head" :key="`h${i}`" v-bind="prim(s)" />
+    <g v-if="shown.spinner > 0.01" :opacity="spinOpacity" :transform="spinTransform">
+      <circle cx="0" cy="0" r="8.5" fill="none" stroke="var(--cat-eye)" stroke-width="4" opacity="0.16" />
+      <path
+        :d="SPINNER_ARC"
+        fill="none"
+        :stroke="`url(#${spinGradId})`"
+        stroke-width="4.2"
+        stroke-linecap="round"
+        class="cat-spin"
+      />
+    </g>
+
+    <g v-if="items.head.length" :style="greyFilter">
+      <path v-for="(s, i) in items.head" :key="`h${i}`" v-bind="prim(s)" />
+    </g>
 
     <!-- the stamp lands: it shrinks onto the cat as it inks in -->
     <g
@@ -255,3 +300,16 @@ const prim = (s: CatPrim) => ({
     </g>
   </svg>
 </template>
+
+<style scoped>
+.cat-spin {
+  transform-origin: 0 0;
+  animation: cat-spin 1.8s linear infinite;
+}
+
+@keyframes cat-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+</style>

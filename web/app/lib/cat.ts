@@ -26,6 +26,8 @@ export interface CatPose {
   eyeY: number
   /** 0 the cat's tone, 1 grey all over. */
   grey: number
+  /** 0…1: replaces the face (eyes and face items) with a reconnecting spinner. */
+  spinner: number
   /** 0…1: the hook's rubber stamp. */
   stamp: number
   /** Ear size, kept across states: -1 small round ears, 1 tall pointed ones. */
@@ -43,6 +45,7 @@ const REST: CatPose = {
   squint: 0,
   eyeY: 0,
   grey: 0,
+  spinner: 0,
   stamp: 0,
   ears: 0,
 }
@@ -57,7 +60,7 @@ export const POSES: Record<CatState, CatPose> = {
   working: { ...REST, earL: 0.55, earR: 0.55, open: 0.85, eyeY: 1.0 },
   done: { ...REST, earL: 0.3, earR: 0.3, open: 0, arc: 1 },
   blocked: { ...REST, earL: -1, earR: -1, open: 0, squint: 1, stamp: 1 },
-  offline: { ...REST, earL: -0.3, earR: -0.3, open: 0, arc: -0.55, eyeY: 0.8, grey: 1 },
+  offline: { ...REST, earL: -0.25, earR: -0.25, grey: 1, spinner: 1 },
 }
 
 export function lerpPose(a: CatPose, b: CatPose, t: number): CatPose {
