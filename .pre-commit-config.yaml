@@ -26,6 +26,14 @@ repos:
         pass_filenames: false
         stages: [pre-push]
 
+      - id: cargo-test
+        name: cargo test
+        language: system
+        entry: cargo test --workspace
+        types: [rust]
+        pass_filenames: false
+        stages: [pre-push]
+
       - id: typecheck
         name: nuxt typecheck
         language: system
