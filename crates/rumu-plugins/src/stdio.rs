@@ -809,7 +809,31 @@ async fn handle_host_method(inner: &Inner, method: &str, params: &Value) -> Resu
             token: token.to_owned(),
         })?;
     match method {
-        "host/path" => Ok(serde_json::to_value(&*cx.path()?)?),
+        "host/path" => {
+            let types: Option<Vec<&str>> = params
+                .get("types")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_str).collect());
+            let last = params
+                .get("last")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize);
+            let nodes = cx.path()?;
+            let matches = |n: &&rumu_core::Node| match &types {
+                Some(ts) => ts.contains(&node_type(&n.body)),
+                None => true,
+            };
+            let filtered: Vec<&rumu_core::Node> = match last {
+                Some(limit) => {
+                    let mut out: Vec<&rumu_core::Node> =
+                        nodes.iter().rev().filter(matches).take(limit).collect();
+                    out.reverse();
+                    out
+                }
+                None => nodes.iter().filter(matches).collect(),
+            };
+            Ok(serde_json::to_value(filtered)?)
+        }
         "host/state" => Ok(serde_json::to_value(&*cx.state()?)?),
         "host/progress" => {
             let append = params.get("append").and_then(Value::as_str);
@@ -929,6 +953,15 @@ async fn handle_host_method(inner: &Inner, method: &str, params: &Value) -> Resu
             method: other.to_owned(),
         }
         .into()),
+    }
+}
+
+fn node_type(body: &rumu_core::NodeBody) -> &'static str {
+    match body {
+        rumu_core::NodeBody::User { .. } => "user",
+        rumu_core::NodeBody::Assistant { .. } => "assistant",
+        rumu_core::NodeBody::ToolResult { .. } => "tool_result",
+        rumu_core::NodeBody::Note { .. } => "note",
     }
 }
 
@@ -1672,5 +1705,119 @@ for line in sys.stdin.buffer:
         assert_eq!(decisions.len(), 1);
         assert_eq!(decisions[0]["plugin"], "caps");
         assert_eq!(decisions[0]["once"], true);
+    }
+
+    /// `host/path` supports optional `types` and `last` filters server-side so
+    /// hooks don't pull the full branch history over stdio.
+    #[tokio::test]
+    async fn host_path_filters_by_types_and_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("path_filter.py");
+        std::fs::write(
+            &script,
+            r#"
+import json, sys
+
+def send(m):
+    sys.stdout.buffer.write((json.dumps(m) + "\n").encode("utf-8"))
+    sys.stdout.buffer.flush()
+
+def ask(req_id, method, params):
+    send({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
+    while True:
+        r = json.loads(sys.stdin.buffer.readline())
+        if r.get("id") == req_id:
+            return r["result"]
+
+for line in sys.stdin.buffer:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    m = req.get("method"); rid = req.get("id")
+    if m == "initialize":
+        send({"jsonrpc": "2.0", "id": rid, "result": {
+            "name": "path-filter",
+            "tools": [{"name": "go", "description": "test", "schema": {"type": "object"}}],
+            "hooks": [],
+        }})
+    elif m == "tool/call":
+        tok = req["params"]["ctx"]
+        all_nodes = ask("q1", "host/path", {"ctx": tok})
+        msgs = ask("q2", "host/path", {"ctx": tok, "types": ["user", "assistant"]})
+        last_msg = ask("q3", "host/path", {"ctx": tok, "types": ["user", "assistant"], "last": 1})
+        last_user = ask("q4", "host/path", {"ctx": tok, "types": ["user"], "last": 1})
+        send({"jsonrpc": "2.0", "id": rid, "result": {
+            "content": {"text": json.dumps({
+                "all": [n["at"] for n in all_nodes],
+                "msgs": [n["at"] for n in msgs],
+                "last_msg": [n["at"] for n in last_msg],
+                "last_user": [n["at"] for n in last_user],
+            })},
+            "is_error": False,
+            "effects": [],
+        }})
+"#,
+        )
+        .unwrap();
+
+        let argv = vec!["python3".into(), script.to_string_lossy().into_owned()];
+        let plugin = StdioPlugin::spawn("path-filter", &argv, dir.path(), &Default::default())
+            .await
+            .unwrap();
+        let host = FakeRuntime::arc();
+        let session = SessionId::new();
+        let mk = |at: i64, body: rumu_core::NodeBody| rumu_core::Node {
+            id: rumu_core::NodeId::new(),
+            parent: None,
+            session: session.clone(),
+            at,
+            dur_ms: None,
+            body,
+        };
+        *host.nodes.lock().unwrap() = vec![
+            mk(
+                100,
+                rumu_core::NodeBody::User {
+                    content: rumu_core::Content::text("u1"),
+                },
+            ),
+            mk(
+                200,
+                rumu_core::NodeBody::Assistant {
+                    content: rumu_core::Content::text("a1"),
+                    reasoning: vec![],
+                    reasoning_reset: false,
+                    tool_calls: vec![],
+                    model: "m".into(),
+                    usage: Default::default(),
+                    stats: Default::default(),
+                },
+            ),
+            mk(
+                250,
+                rumu_core::NodeBody::ToolResult {
+                    call_id: "c1".into(),
+                    content: rumu_core::Content::text("tr"),
+                    is_error: false,
+                    invoke: None,
+                },
+            ),
+            mk(
+                300,
+                rumu_core::NodeBody::Note {
+                    source: "sys".into(),
+                    content: rumu_core::Content::text("note"),
+                },
+            ),
+        ];
+
+        let out = plugin.call_tool("go", json!({}), &host.cx()).await.unwrap();
+        assert!(!out.is_error, "{}", out.content.text);
+        let parsed: Value = serde_json::from_str(&out.content.text).unwrap();
+        assert_eq!(parsed["all"], json!([100, 200, 250, 300]));
+        assert_eq!(parsed["msgs"], json!([100, 200]));
+        assert_eq!(parsed["last_msg"], json!([200]));
+        assert_eq!(parsed["last_user"], json!([100]));
     }
 }

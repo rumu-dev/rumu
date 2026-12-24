@@ -14,4 +14,9 @@ match: JsonValue,
 /**
  * Lower runs first.
  */
-priority: number, };
+priority: number, 
+/**
+ * When true on an interceptable event, an error or timeout from this hook
+ * becomes a synthetic block instead of passing through (for guards).
+ */
+fail_closed: boolean, };

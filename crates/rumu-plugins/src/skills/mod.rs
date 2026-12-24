@@ -323,6 +323,7 @@ impl Plugin for SkillsPlugin {
                 id: INTRO_HOOK.into(),
                 matcher: json!({ "event": "llm.pre" }),
                 priority: i32::MAX - 4,
+                fail_closed: false,
             }],
         }
     }

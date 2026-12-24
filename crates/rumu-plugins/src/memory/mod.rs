@@ -113,21 +113,25 @@ fn builtin_hooks() -> Vec<HookSpec> {
             id: ASSISTANT_INTRO_HOOK.into(),
             matcher: json!({ "event": "llm.pre" }),
             priority: i32::MAX - 2,
+            fail_closed: false,
         },
         HookSpec {
             id: CARD_CATALOG_HOOK.into(),
             matcher: json!({ "event": "llm.pre" }),
             priority: i32::MAX - 1,
+            fail_closed: false,
         },
         HookSpec {
             id: CARD_UPDATES_HOOK.into(),
             matcher: json!({ "event": "llm.pre" }),
             priority: i32::MAX,
+            fail_closed: false,
         },
         HookSpec {
             id: RECALL_HOOK.into(),
             matcher: json!({ "event": "prompt" }),
             priority: 0,
+            fail_closed: false,
         },
     ]
 }

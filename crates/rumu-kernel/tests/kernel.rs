@@ -505,6 +505,7 @@ fn hook(id: &str, matcher: Value) -> HookSpec {
         id: id.to_owned(),
         matcher,
         priority: 0,
+        fail_closed: false,
     }
 }
 
@@ -2966,10 +2967,41 @@ async fn two_phase_dispatch() {
     }
 }
 
-/// Fail-closed: an intercept hook that times out on `tool.pre` becomes a
-/// synthetic block instead of a silent no-op.
+/// Fail-closed: an intercept hook that opts into `fail_closed` becomes a
+/// synthetic block on timeout instead of passing through.
 #[tokio::test]
 async fn intercept_hook_timeout_fails_closed() {
+    let mut plugin = guard(
+        &["shell"],
+        vec![HookSpec {
+            fail_closed: true,
+            ..hook("slow", json!({ "event": kind::TOOL_PRE, "tool": "shell" }))
+        }],
+        "unused",
+    );
+    plugin.delay = Duration::from_millis(300);
+    let plugin = Arc::new(plugin);
+    let (kernel, _llm, _s, branch) = setup(
+        vec![plugin.clone()],
+        vec![
+            LlmResponse::calls(vec![ToolCall::new("c1", "shell", json!({"command": "ls"}))]),
+            LlmResponse::text("ok"),
+        ],
+    )
+    .await;
+    kernel.set_hook_timeout(Duration::from_millis(50));
+
+    let (_, nodes, _) = run_turn(&kernel, &branch, "list files").await;
+    let (text, err) = result_text(&nodes, "c1");
+    assert!(err, "{text}");
+    assert!(text.contains("timed out"), "{text}");
+    assert!(plugin.calls().is_empty());
+}
+
+/// Fail-open by default: a hook that does not set `fail_closed` passes
+/// through on timeout so an observer/note hook cannot block user actions.
+#[tokio::test]
+async fn intercept_hook_timeout_fails_open_by_default() {
     let mut plugin = guard(
         &["shell"],
         vec![hook(
@@ -2992,9 +3024,9 @@ async fn intercept_hook_timeout_fails_closed() {
 
     let (_, nodes, _) = run_turn(&kernel, &branch, "list files").await;
     let (text, err) = result_text(&nodes, "c1");
-    assert!(err, "{text}");
-    assert!(text.contains("timed out"), "{text}");
-    assert!(plugin.calls().is_empty());
+    assert!(!err, "{text}");
+    assert_eq!(text, "ok");
+    assert_eq!(plugin.calls().len(), 1);
 }
 
 // ---------- code mode: internal calls ----------

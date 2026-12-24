@@ -242,6 +242,10 @@ pub struct HookSpec {
     /// Lower runs first.
     #[serde(default)]
     pub priority: i32,
+    /// When true on an interceptable event, an error or timeout from this hook
+    /// becomes a synthetic block instead of passing through (for guards).
+    #[serde(default)]
+    pub fail_closed: bool,
 }
 
 /// A plugin-authored tail append: a note's content. Non-empty text projects

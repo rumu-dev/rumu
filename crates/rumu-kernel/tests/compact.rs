@@ -133,6 +133,7 @@ impl Plugin for Once {
                 id: "once".into(),
                 matcher: json!({ "event": "llm.pre" }),
                 priority: 0,
+                fail_closed: false,
             }],
         }
     }

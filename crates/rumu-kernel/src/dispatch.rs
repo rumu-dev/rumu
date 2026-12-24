@@ -23,7 +23,7 @@ impl Kernel {
         )
     }
 
-    /// Call one hook with the fail-closed timeout policy.
+    /// Call one hook with its timeout and failure policy.
     async fn call_hook(
         self: &Arc<Self>,
         h: &RegisteredHook,
@@ -34,11 +34,12 @@ impl Kernel {
         let plugin = h.plugin.clone();
         let cx = self.cx_for(ev, &h.plugin_name);
         let who = || format!("{}/{}", h.plugin_name, h.spec.id);
+        let block_on_failure = interceptable && h.spec.fail_closed;
         match tokio::time::timeout(hook_timeout, plugin.on_hook(&h.spec.id, ev, &cx)).await {
             Ok(Ok(out)) => out,
-            Ok(Err(e)) => fail_closed(interceptable, &who(), format!("failed: {e}")),
-            Err(_) => fail_closed(
-                interceptable,
+            Ok(Err(e)) => on_hook_failure(block_on_failure, &who(), format!("failed: {e}")),
+            Err(_) => on_hook_failure(
+                block_on_failure,
                 &who(),
                 format!("timed out after {hook_timeout:?}"),
             ),
@@ -85,8 +86,6 @@ impl Kernel {
             let h = &hooks[idx];
             calls += 1;
 
-            // Fail-closed: a malfunctioning hook on an interceptable event
-            // becomes a synthetic block.
             let output = self.call_hook(h, ev, interceptable, hook_timeout).await;
             called_at[idx] = Some(calls);
 
@@ -202,12 +201,12 @@ impl Kernel {
     }
 }
 
-/// Fail-closed: an intercept hook that errors or times out on an interceptable
-/// event becomes a synthetic block instead of a no-op; on other events it just
-/// means "no effects". Either way, logged.
-fn fail_closed(interceptable: bool, who: &str, what: String) -> HookOutput {
-    tracing::warn!("intercept hook {who} {what}");
-    if interceptable {
+/// Failure policy for a hook that errored or timed out: fail-open by default
+/// (pass with no effects), or a synthetic block when the hook opted into
+/// `fail_closed` on an interceptable event. Either way, logged.
+fn on_hook_failure(fail_closed: bool, who: &str, what: String) -> HookOutput {
+    tracing::warn!("hook {who} {what}");
+    if fail_closed {
         HookOutput {
             effects: vec![],
             decision: Decision::Block {

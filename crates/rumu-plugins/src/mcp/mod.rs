@@ -104,6 +104,7 @@ impl Plugin for McpPlugin {
                 id: INTRO_HOOK.into(),
                 matcher: json!({ "event": "llm.pre" }),
                 priority: i32::MAX - 3,
+                fail_closed: false,
             }],
         }
     }

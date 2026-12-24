@@ -58,7 +58,7 @@ rumu → plugin:
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `initialize` | `{ host: "rumu", version, settings, data_dir }` | a `Manifest` (`name`, `instructions`, `tools`, `hooks`), and optionally `rumu`, `web`, `settings`, `mount` (below) |
+| `initialize` | `{ host: "rumu", version, settings, data_dir }` | a `Manifest` (`name`, `instructions`, `tools`, `hooks`), and optionally `rumu`, `web`, `settings`, `mount` (below); each hook's `fail_closed` defaults to `false` (pass through on error/timeout) |
 | `tool/call` | `{ name, args, ctx, session, branch, background }` | a `ToolOutput` |
 | `hook` | `{ hook_id, event: Event, ctx }` | a `HookOutput` |
 | `call` | `{ method, params, branch }` — the web side's `ctx.call` | any JSON |
@@ -84,7 +84,7 @@ that request carried):
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `host/path` | `{ ctx }` | the branch's nodes as the model sees them |
+| `host/path` | `{ ctx, types?, last? }` | the branch's nodes as the model sees them (optionally filtered by `NodeBody` `types` and sliced to the tail `last` entries) |
 | `host/state` | `{ ctx }` | its `PathState` |
 | `host/index` | `{ ctx, tag }` | the payloads on its path with that tag |
 | `host/progress` | `{ ctx, append?, data? }` | live output of a tool call |
