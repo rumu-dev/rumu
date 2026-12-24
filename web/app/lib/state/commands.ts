@@ -1,9 +1,10 @@
-// The slash commands the composer knows: its own two (`/compact`, `/btw`,
+// The slash commands the composer knows: its own (`/compact`, `/btw`, `/model`,
 // run in Composer.submit) and the ones plugins registered (lib/plugins).
-// They need a session and a plain draft: no edit, no attachments.
+// They need a plain draft: no edit, no attachments.
 import { computed, type Ref } from 'vue'
 import { t } from '../../i18n'
 import { plugins } from '../plugins'
+import { models } from './models'
 import { state } from './state'
 
 export interface Command {
@@ -20,24 +21,35 @@ export interface Command {
 export function useCommands(off: Ref<boolean>) {
   const all = computed<Command[]>(() => {
     if (off.value) return []
-    const own: Command[] = state.sessionId
-      ? [
-          {
-            name: 'compact',
-            label: t('chat.command.compact'),
-            arg: t('chat.command.compactArg'),
-            icon: 'history',
-            tone: 'brand',
-          },
-          {
-            name: 'btw',
-            label: t('chat.side.title'),
-            arg: t('chat.command.btwArg'),
-            icon: 'side',
-            tone: 'agent',
-          },
-        ]
-      : []
+    const own: Command[] = [
+      ...(state.sessionId
+        ? [
+            {
+              name: 'compact',
+              label: t('chat.command.compact'),
+              arg: t('chat.command.compactArg'),
+              icon: 'history',
+              tone: 'brand' as const,
+            },
+            {
+              name: 'btw',
+              label: t('chat.side.title'),
+              arg: t('chat.command.btwArg'),
+              icon: 'side',
+              tone: 'agent' as const,
+            },
+          ]
+        : []),
+      ...(models.settings
+        ? [
+            {
+              name: 'model',
+              label: t('chat.command.model'),
+              icon: 'model',
+            },
+          ]
+        : []),
+    ]
     const taken = new Set(own.map((c) => c.name))
     return [
       ...own,

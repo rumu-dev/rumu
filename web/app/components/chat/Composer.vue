@@ -128,6 +128,7 @@ const attachments = computed({
 const rootEl = ref<HTMLElement>()
 const textareaEl = ref<HTMLTextAreaElement>()
 const fileEl = ref<HTMLInputElement>()
+const modelPickerEl = ref<InstanceType<typeof ModelPicker>>()
 
 const uploading = computed(() => attachments.value.some((a) => a.status === 'uploading'))
 const canSend = computed(
@@ -167,13 +168,22 @@ watch(commandQuery, () => {
   menuAt.value = 0
 })
 
-function completeCommand(c: Command): void {
+function insertCommand(c: Command): void {
   draft.value = `/${c.name} `
   const el = textareaEl.value
   void nextTick(() => {
     el?.focus()
     el?.setSelectionRange(draft.value.length, draft.value.length)
   })
+}
+
+function completeCommand(c: Command): void {
+  if (c.name === 'model') {
+    draft.value = ''
+    modelPickerEl.value?.open()
+    return
+  }
+  insertCommand(c)
 }
 
 /** The menu's keys; true when the key was its. */
@@ -189,7 +199,8 @@ function onMenuKey(e: KeyboardEvent): boolean {
     const c = items[menuAt.value]!
     // Enter on a name typed out in full runs it.
     if (e.key === 'Enter' && draft.value === `/${c.name}`) return false
-    completeCommand(c)
+    if (e.key === 'Tab') insertCommand(c)
+    else completeCommand(c)
   } else return false
   e.preventDefault()
   return true
@@ -492,6 +503,13 @@ async function submit(): Promise<void> {
     if (question && !(await askSide(view.aside, question))) draft.value = text
     return
   }
+  // `/model [query]` opens the model picker (optionally pre-filtered).
+  const modelCmd = /^[/／]model(?:\s+([\s\S]*))?$/.exec(text)
+  if (modelCmd && !target && !items.length && modelPickerEl.value) {
+    draft.value = ''
+    modelPickerEl.value.open(modelCmd[1]?.trim() ?? '')
+    return
+  }
   // `/name [arg]` runs a plugin's command, when one registered `name`.
   const ran = !target && !items.length ? runCommand(text) : null
   if (ran) {
@@ -634,6 +652,13 @@ function focusComposer(): void {
   if (!el || document.activeElement === el) return
   el.focus()
   el.setSelectionRange(el.value.length, el.value.length)
+}
+
+/** Put focus back in the composer without moving the caret (e.g. after
+ *  closing the model picker mid-draft). */
+function restoreFocus(): void {
+  if (matchMedia('(pointer: coarse)').matches) return
+  textareaEl.value?.focus()
 }
 
 onMounted(() => void nextTick(focusComposer))
@@ -856,7 +881,7 @@ const sendLabel = computed(() =>
           class="flex min-w-0 items-center gap-1.5 pt-0.5 pr-2 pb-2 pl-3"
           @click.self="textareaEl?.focus()"
         >
-          <ModelPicker />
+          <ModelPicker ref="modelPickerEl" @focus-composer="restoreFocus" />
           <ContextMeter />
           <span class="flex-1" @click.self="textareaEl?.focus()" />
           <input

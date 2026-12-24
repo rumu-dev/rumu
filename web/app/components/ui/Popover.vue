@@ -28,6 +28,9 @@ const props = withDefaults(
     /** Teleport target; position absolutely inside it. A modal `<dialog>`
      *  makes everything outside inert, so pass the dialog itself. */
     to?: string
+    /** Flex-column layout that clips overflow so inner content (fixed header/footer
+     *  around a scrollable list) manages its own scroll. */
+    column?: boolean
   }>(),
   {
     placement: 'bottom-end',
@@ -35,6 +38,7 @@ const props = withDefaults(
     menu: false,
     block: false,
     role: 'dialog',
+    column: false,
   },
 )
 
@@ -43,14 +47,19 @@ const anchor = ref<HTMLElement | null>(null)
 const panel = ref<HTMLElement | null>(null)
 /** Told when it opens or closes: a host with its own Escape (a pending
  *  decision declines on it) leaves that key to the open popover. */
-const emit = defineEmits<{ 'update:open': [open: boolean] }>()
+const emit = defineEmits<{ 'update:open': [open: boolean]; escape: [] }>()
 
+function show(): void {
+  open.value = true
+}
 function toggle(): void {
   open.value = !open.value
 }
 function close(): void {
   open.value = false
 }
+
+defineExpose({ open: show, close, toggle, isOpen: open })
 
 const { floatingStyles, isPositioned } = useFloating(
   // Template refs are narrowed by vue-tsc; floating-ui just reads them.
@@ -85,13 +94,14 @@ function onPointer(e: PointerEvent): void {
   if (!anchor.value?.contains(target) && !panel.value?.contains(target)) close()
 }
 function onKey(e: KeyboardEvent): void {
-  if (e.key !== 'Escape') return
+  if (e.key !== 'Escape' || e.isComposing) return
   // Close only the popover: a dialog behind it stays open.
   e.preventDefault()
   e.stopPropagation()
   close()
   // Put focus back on the trigger that opened the panel.
   anchor.value?.querySelector<HTMLElement>('button, [href], [tabindex]')?.focus()
+  emit('escape')
 }
 
 watch(open, (v) => {
@@ -109,8 +119,11 @@ watch(open, (v) => {
 watch(
   isPositioned,
   (v) => {
-    if (v && !matchMedia('(pointer: coarse)').matches)
-      panel.value?.querySelector<HTMLElement>('[autofocus]')?.focus()
+    if (v && !matchMedia('(pointer: coarse)').matches) {
+      const el = panel.value?.querySelector<HTMLElement>('[autofocus]')
+      el?.focus({ preventScroll: true })
+      if (el instanceof HTMLInputElement && el.value) el.setSelectionRange(el.value.length, el.value.length)
+    }
   },
   { flush: 'post' },
 )
@@ -132,19 +145,21 @@ onBeforeUnmount(close)
       <div
         v-if="open"
         ref="panel"
+        data-popover
         :role="role"
         :aria-label="label"
         :style="floatingStyles"
-        class="z-60 overflow-y-auto rounded-card border border-line-soft bg-surface shadow-pop"
-        :class="
+        class="z-60 rounded-card border border-line-soft bg-surface shadow-pop"
+        :class="[
+          column ? 'flex flex-col overflow-hidden' : 'overflow-y-auto',
           menu
             ? 'w-[min(220px,calc(100vw-1rem))] p-1'
             : wide
               ? 'w-[min(440px,calc(100vw-1rem))] p-3'
-              : 'w-[min(360px,calc(100vw-1rem))] p-3'
-        "
+              : 'w-[min(360px,calc(100vw-1rem))] p-3',
+        ]"
       >
-        <slot :close="close" />
+        <slot :close="close" :positioned="isPositioned" />
       </div>
     </Transition>
   </Teleport>

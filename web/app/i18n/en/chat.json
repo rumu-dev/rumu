@@ -344,7 +344,8 @@
     "menu": "Commands",
     "compact": "Compact the context",
     "compactArg": "focus (optional)",
-    "btwArg": "question"
+    "btwArg": "question",
+    "model": "Switch model"
   },
   "compaction": {
     "line": "Context compacted · {before} → {after} tok",

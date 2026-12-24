@@ -344,7 +344,8 @@
     "menu": "命令",
     "compact": "压缩上下文",
     "compactArg": "侧重点（可选）",
-    "btwArg": "问题"
+    "btwArg": "问题",
+    "model": "切换模型"
   },
   "compaction": {
     "line": "上下文已压缩 · {before} → {after} tok",

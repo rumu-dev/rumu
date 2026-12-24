@@ -9,11 +9,12 @@ import Icon from '../ui/Icon.vue'
 import Popover from '../ui/Popover.vue'
 import ModelMenu from '../chat/ModelMenu.vue'
 
-withDefaults(defineProps<{ placeholder?: string; aliases?: boolean; clearable?: boolean }>(), {
+const props = withDefaults(defineProps<{ placeholder?: string; aliases?: boolean; clearable?: boolean }>(), {
   aliases: true,
 })
 const model = defineModel<string>({ required: true })
 const current = computed(() => (model.value ? (modelByRef(model.value)?.name ?? model.value) : null))
+const lead = computed(() => (props.clearable ? { label: props.placeholder ?? '' } : null))
 
 function choose(ref: string, close: () => void): void {
   model.value = ref
@@ -22,7 +23,7 @@ function choose(ref: string, close: () => void): void {
 </script>
 
 <template>
-  <Popover :label="t('settings.model')" placement="bottom-start" wide block>
+  <Popover :label="t('settings.model')" placement="bottom-start" wide block column>
     <template #trigger="{ open, toggle }">
       <button
         type="button"
@@ -44,20 +45,14 @@ function choose(ref: string, close: () => void): void {
         />
       </button>
     </template>
-    <template #default="{ close }">
-      <button
-        v-if="clearable"
-        type="button"
-        class="mx-1.5 mt-1.5 flex items-center gap-2 rounded-control px-2.5 py-1.5 text-left text-ink-2 transition-colors duration-150 hover:bg-surface-2"
-        :aria-pressed="!model"
-        @click="choose('', close)"
-      >
-        {{ placeholder }}
-      </button>
+    <template #default="{ close, positioned }">
       <ModelMenu
         :selected="model || null"
         :aliases="aliases"
+        :lead="lead"
+        :positioned="positioned"
         @pick="choose($event.ref, close)"
+        @pick-lead="choose('', close)"
         @add="close"
       />
     </template>
