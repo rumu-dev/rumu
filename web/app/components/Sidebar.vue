@@ -28,6 +28,7 @@ import {
   goHome,
   isBusy,
   isUnseen,
+  needsYou,
   sessionStatus,
   landingAssistant,
   landingProject,
@@ -249,18 +250,12 @@ function toRow(s: SessionInfo): SessionRow {
   return { s, ago: relTime(s.touched_at, now.value) }
 }
 
-/** Does the session need the user: a decision waiting on them, a turn that
- *  failed, or a finished one they have not seen. */
-function needsYou(s: SessionInfo): boolean {
-  const status = sessionStatus(s)
-  return status === 'waiting' || status === 'failed' || (status === 'idle' && isUnseen(s))
-}
-
 /** A row an open group must never hide behind its peek or "show more": the
  *  open session (where the user is), one still working away, or a finished
- *  turn they have not seen. */
+ *  or failed turn they have not seen. */
 function mustShow(s: SessionInfo): boolean {
-  return s.id === state.sessionId || sessionStatus(s) !== 'idle' || isUnseen(s)
+  const status = sessionStatus(s)
+  return s.id === state.sessionId || (status !== 'idle' && status !== 'failed') || isUnseen(s)
 }
 
 /** The open session, when it needed the user as it was opened: it stays in

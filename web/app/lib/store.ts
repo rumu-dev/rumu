@@ -25,6 +25,7 @@ export {
   hasLater,
   isBusy,
   isUnseen,
+  needsYou,
   pathNodes,
   turnCount,
   turnNumbers,

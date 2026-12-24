@@ -24,6 +24,13 @@ export function sessionStatus(s: SessionInfo): SessionStatus {
   return s.status ?? 'idle'
 }
 
+/** Does the session need the user: a decision waiting on them, or a turn
+ *  that finished or failed since they last looked at it. */
+export function needsYou(s: SessionInfo): boolean {
+  const status = sessionStatus(s)
+  return status === 'waiting' || ((status === 'idle' || status === 'failed') && isUnseen(s))
+}
+
 export const currentBranch = computed<Branch | null>(() =>
   state.mainBranch ? (state.branches[state.mainBranch] ?? null) : null,
 )

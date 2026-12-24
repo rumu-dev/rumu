@@ -21,7 +21,7 @@ import {
   type MachineName,
   type MachineSession,
 } from '../../lib/machines'
-import { isUnseen, openSession, sessionStatus, startSessionIn, state } from '../../lib/store'
+import { needsYou, openSession, startSessionIn, state } from '../../lib/store'
 import { tabs } from '../../lib/state/tabs'
 import { focusTarget, sidebarTarget, toast } from '../../lib/state/ui'
 import type { Assistant, Project } from '../../lib/types'
@@ -71,11 +71,6 @@ const found = ref<{ q: string; hits: Hit[] } | null>(null)
 
 const sessions = computed(() => allSessions(state.sessions).sort((a, b) => b.touched_at - a.touched_at))
 const byId = computed(() => new Map(sessions.value.map((s) => [s.id, s])))
-
-function needsYou(s: MachineSession): boolean {
-  const status = sessionStatus(s)
-  return status === 'waiting' || status === 'failed' || (status === 'idle' && isUnseen(s))
-}
 
 function projectOf(s: MachineSession) {
   return s.project ? (namesOf(s.machine).projects.find((p) => p.id === s.project) ?? null) : null

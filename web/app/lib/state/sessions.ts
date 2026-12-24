@@ -284,11 +284,14 @@ export function closeOtherTabs(id: SessionId): void {
 }
 
 /** Whether a tab may close without being missed: its session has nothing
- *  left to do (idle and seen) and is not `open`, the one in view. */
+ *  left to do (idle or failed, and seen) and is not `open`, the one in view. */
 function settledTab(open: SessionId | null): (id: SessionId) => boolean {
   const settled = new Set(
     allSessions(state.sessions)
-      .filter((s) => sessionStatus(s) === 'idle' && !isUnseen(s) && s.id !== open)
+      .filter((s) => {
+        const status = sessionStatus(s)
+        return (status === 'idle' || status === 'failed') && !isUnseen(s) && s.id !== open
+      })
       .map((s) => s.id),
   )
   return (id) => settled.has(id)

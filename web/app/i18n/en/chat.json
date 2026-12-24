@@ -157,8 +157,13 @@
     "reasoningReset": "Earlier reasoning dropped"
   },
   "error": {
+    "title": "Reply failed",
     "interrupted": "The reply was interrupted",
-    "retry": "Retry"
+    "retry": "Retry",
+    "copy": "Copy error",
+    "copied": "Copied error",
+    "expand": "Show all",
+    "collapse": "Collapse"
   },
   "alternatives": {
     "previous": "Previous variant",

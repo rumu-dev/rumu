@@ -157,8 +157,13 @@
     "reasoningReset": "之前的思考已丢弃"
   },
   "error": {
+    "title": "回复出错",
     "interrupted": "回复已中断",
-    "retry": "重试"
+    "retry": "重试",
+    "copy": "复制错误",
+    "copied": "已复制错误",
+    "expand": "展开全文",
+    "collapse": "收起"
   },
   "alternatives": {
     "previous": "上一个版本",

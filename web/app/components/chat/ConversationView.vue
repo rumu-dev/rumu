@@ -904,7 +904,7 @@ function jumpTo(i: number, smooth = true): void {
         <!-- the reply this branch still owes (its last exchange failed), and
              the variant switcher when a regenerated reply failed or stopped
              without an assistant group of its own -->
-        <div v-if="owedReply || trailingVariants" class="flex flex-col gap-1.5">
+        <div v-if="owedReply || trailingVariants" class="flex flex-col gap-1.5 pb-3">
           <ErrorRow v-if="owedReply" :owed="owedReply" />
           <div
             v-if="trailingVariants && trailingPrompt"
