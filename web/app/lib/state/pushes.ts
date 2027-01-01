@@ -48,6 +48,7 @@ import {
   upsertEphemeral,
   watchSession,
 } from './sessions'
+import { applyTodoResult, watchDirectives } from './directives'
 import { promoteTab } from './tabs'
 import { onSettingsUpdated, refreshSettings } from './models'
 import type { SettingsInfo } from '../generated/SettingsInfo'
@@ -164,6 +165,8 @@ function onNodeAppended(p: NodeAppendedPush): void {
   if (node.body.type === 'tool_result') {
     delete state.toolProgress[`${branch}:${node.body.call_id}`]
   }
+  // A `todo` result carries the task list it wrote.
+  applyTodoResult(branch, node)
   // A queued steering prompt is no longer pending once its user node lands.
   if (node.body.type === 'user') {
     if (state.pendingTurn[branch] === 'prompt') delete state.pendingTurn[branch]
@@ -349,6 +352,7 @@ export function startApp(): void {
   rumu.onPush('llm.delta', (p) => onLlmDelta(p as unknown as LlmDeltaPush))
   rumu.onPush('branch.updated', (p) => onBranchUpdated(p as unknown as BranchUpdatedPush))
   rumu.onPush('session.updated', (p) => onSessionUpdated(p as unknown as SessionUpdatedPush))
+  watchDirectives()
   rumu.onPush('decision.requested', (p) => {
     const d = p as unknown as PendingDecision
     if (!state.decisions.some((x) => x.id === d.id)) state.decisions.push(d)

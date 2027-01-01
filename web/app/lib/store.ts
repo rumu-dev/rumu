@@ -7,6 +7,7 @@
 //   ui.ts       toasts / drawer / focus
 //   tree.ts     session tree: load, switch, fork
 //   sessions.ts session lifecycle, prompting, regenerating and retrying
+//   directives.ts what the session is set to do: goal, mode, task list
 //   pushes.ts   WebSocket pushes + boot
 
 export { state } from './state/state'
@@ -155,6 +156,8 @@ export {
   takeBackPrompt,
   viewAssistant,
 } from './state/sessions'
+
+export { directives, loadDirectives, otherMode, setGoal, setMode, toggleMode } from './state/directives'
 
 export {
   chooseLandingAssistant,
